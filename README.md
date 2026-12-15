@@ -23,7 +23,8 @@
 | 内存保护 | `GOMEMLIMIT` + `MemoryHigh/MemoryMax`，防止内核吃爆小鸡 |
 | EasyTier 中继（可选） | `easytier-core --no-tun` + 自写 `etmgr` 管理页，安装时勾选 |
 
-**默认部署图中勾选的 5 个节点**，也可以在安装时或面板里自由增减：
+**默认安装只装管理面板，不装任何节点**（128M 机器先把面板跑稳，节点按需再加）。
+需要节点时用 `--all` 装图中的推荐组合，或用 `--protocols` 自选：
 
 | key | 协议 | 默认端口 | 内核 |
 |---|---|---|---|
@@ -51,17 +52,26 @@ cd ams-server-services
 sudo bash install.sh
 ```
 
-交互模式会让你选节点、填端口、决定是否装面板 / Argo / WARP。全默认直接回车即可。
+交互模式会让你选节点（**直接回车 = 不装节点，仅面板**）、填端口、决定是否装 Argo / WARP。
 
 非交互安装（推荐先 `--dry-run` 看一眼）：
 
 ```bash
+# 仅面板
+sudo bash install.sh --yes
+
+# 先看摘要不落盘
 sudo bash install.sh --dry-run --yes
+
+# 面板 + 推荐 5 节点
+sudo bash install.sh --yes --all --panel-port 18080
+
+# 面板 + 自选节点 / 端口
 sudo bash install.sh --yes \
-  --protocols vlpt,vxpt,hypt,arpt,vmpt \
-  --ports 29401,29402,29400,29403,29404 \
-  --panel-port 18080
+  --protocols vlpt,hypt --ports 29401,29400 --panel-port 18080
 ```
+
+装完面板后补装节点：`sudo /opt/ams/bin/ams apply --protocols vlpt,hypt`（面板里也能看到服务状态）。
 
 安装完成后：
 
@@ -154,8 +164,8 @@ sudo bash install.sh --yes --panel-bind 127.0.0.1
 - 用 systemd `Restart=always` 代替守护脚本。
 - Go 内核加 `GOMEMLIMIT=32MiB`，GC 更积极。
 - 订阅由面板直接输出，省掉 busybox httpd。
-- 默认列出 5 节点，但 **128M 建议实际只开 2 个**（`vlpt` + `hypt` ≈ 93MB）；
-  5 个全开约 105–120MB，加上系统会直接触发 OOM。
+- 默认只装面板（20MB）；加节点后 **128M 建议实际只开 2 个**（`vlpt` + `hypt` ≈ 93MB）；
+  `--all` 的 5 个全开约 105–120MB，加上系统会直接触发 OOM。
 
 详见 [docs/memory.md](docs/memory.md)。
 

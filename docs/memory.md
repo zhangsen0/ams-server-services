@@ -3,7 +3,7 @@
 ## 结论
 
 - 实测（Debian 12 精简容器，`vlpt` + `hypt`）：面板 20MB + Xray 28MB + Sing-box 45MB ≈ **93MB**。
-- 默认 5 节点全开约 **105–120MB**，128M 机器会非常紧张，随时 OOM。
+- 默认安装只有面板（≈20MB）；`--all` 的 5 节点全开约 **105–120MB**，128M 机器会非常紧张，随时 OOM。
 - 推荐 128M 只开 **2 个协议**（`vlpt` + `hypt`），留 30MB 余量给系统与突发流量。
 - 不要在小鸡上开 Argo + WARP + 全部 15 协议，那是 512M 起步的玩法。
 
@@ -53,8 +53,8 @@ ps -eo pid,rss,comm,args --sort=-rss | head
 
 | 内存 | 建议 |
 |---|---|
-| 128M | 2–3 个协议；优先 `vlpt` + `hypt`；关 Argo、关 WARP |
-| 256M | 默认 5 个；可加 Argo |
+| 128M | 只装面板，或 2–3 个协议；优先 `vlpt` + `hypt`；关 Argo、关 WARP |
+| 256M | `--all` 的 5 个；可加 Argo |
 | 512M+ | 按需增加，仍不建议全开 |
 
 - Reality 系（`vlpt` / `arpt`）不需要证书，内存稳定。

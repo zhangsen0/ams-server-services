@@ -20,9 +20,9 @@
 | `sopt` | Socks5 | 自动 | 29412/TCP | TCP | 仅 Xray 或仅 Sing-box 时自动归属 |
 | `vmpt` | Vmess-ws | 自动 | 29404/TCP | WebSocket | **默认**；可套 CDN / Argo |
 
-## 默认组合
+## 推荐组合（`--all`）
 
-图片中勾选的 5 个，也是 `install.sh` 不带参数时的默认值：
+图片中勾选的 5 个。**`install.sh` 不带参数时默认不装节点，只装面板**；要一次装齐这 5 个用 `--all`：
 
 ```text
 vlpt 29401  Vless-tcp-reality-vision  Xray

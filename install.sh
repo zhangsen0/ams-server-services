@@ -7,10 +7,11 @@
 #        + 可选 EasyTier 中继（core + etmgr 管理页）
 #  不安装：宝塔面板、gost、watchdog、Docker、数据库
 #
+#  默认只安装管理面板；节点按需再装：
 #  示例：
-#    bash install.sh --yes
-#    bash install.sh --yes --protocols vlpt,vxpt,hypt,arpt,vmpt \
-#      --ports 29401,29402,29400,29403,29404 --panel-port 18080
+#    bash install.sh --yes                                   # 仅面板
+#    bash install.sh --yes --protocols vlpt,hypt --panel-port 18080
+#    bash install.sh --yes --all --panel-port 18080          # 面板 + 默认 5 节点
 # ==================================================================
 set -Eeuo pipefail
 
@@ -34,7 +35,8 @@ usage() {
 用法：bash install.sh [选项]
 
   --yes                 非交互，使用默认值
-  --protocols LIST      要部署的节点，逗号分隔（默认图中的 5 个）
+  --protocols LIST      要部署的节点，逗号分隔（默认不装节点，仅面板）
+  --all                 部署 protocols.tsv 中标记为默认的 5 个节点
   --ports LIST          端口列表，按 --protocols 顺序对应，逗号分隔
   --port KEY=PORT       单独指定某个协议端口（可重复）
   --panel / --no-panel  是否安装管理面板（默认安装）
@@ -158,6 +160,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --yes|-y) YES=1; INTERACTIVE=0; shift ;;
         --protocols) PROTOCOLS="${2:-}"; shift 2 ;;
+        --all) PROTOCOLS="$(default_protocols)"; shift ;;
         --ports) PORT_LIST="${2:-}"; shift 2 ;;
         --port)
             [[ "${2:-}" == *=* ]] || die "--port 需要 key=端口"
@@ -233,11 +236,6 @@ fi
 # ---------- 交互选择 ----------
 declare -a ALL_KEYS=()
 mapfile -t ALL_KEYS < <(table_keys)
-declare -a DEFAULT_KEYS=()
-mapfile -t DEFAULT_KEYS < <(default_protocols)
-if [[ -n "$PROTOCOLS" ]]; then
-    mapfile -t DEFAULT_KEYS < <(printf '%s\n' $PROTOCOLS)
-fi
 
 if (( INTERACTIVE )); then
     echo
@@ -245,12 +243,12 @@ if (( INTERACTIVE )); then
     i=1
     for k in "${ALL_KEYS[@]}"; do
         mark=""
-        for d in "${DEFAULT_KEYS[@]}"; do [[ "$d" == "$k" ]] && mark=" [默认]"; done
+        [[ "$(awk -F'\t' -v k="$k" '$1==k {print $6}' "$TABLE")" == "1" ]] && mark="（推荐）"
         printf '  %2d) %-32s 端口 %s%s\n' "$i" "$(label_of "$k")" "$(default_port_of "$k")" "$mark"
         i=$((i+1))
     done
     echo
-    read -r -p "选择节点编号（逗号分隔，回车=当前默认）：" sel || true
+    read -r -p "选择节点编号（逗号分隔，回车=不装节点，仅面板）：" sel || true
     if [[ -n "${sel// /}" ]]; then
         PROTOCOLS=""
         IFS=', ' read -r -a picks <<<"$sel"
@@ -272,18 +270,20 @@ if (( INTERACTIVE )); then
         PANEL_PORT="${pp:-$PANEL_PORT}"
     fi
 
-    read -r -p "启用 Argo 隧道？[y/N]：" yn || true
-    if [[ "$yn" =~ ^[Yy] ]]; then
-        for k in ${PROTOCOLS:-$(default_protocols)}; do
-            case "$k" in vmpt|vwpt|vxpt) ARGO_KEY="$k"; break ;; esac
-        done
-        [[ -n "$ARGO_KEY" ]] || die "Argo 需要先选择 vmpt / vwpt / vxpt 之一"
-        read -r -p "固定隧道域名（留空=临时隧道）：" ARGO_DOMAIN || true
-        if [[ -n "$ARGO_DOMAIN" ]]; then
-            read -r -p "固定隧道 Token：" ARGO_TOKEN || true
+    if [[ -n "${PROTOCOLS// /}" ]]; then
+        read -r -p "启用 Argo 隧道？[y/N]：" yn || true
+        if [[ "$yn" =~ ^[Yy] ]]; then
+            for k in $PROTOCOLS; do
+                case "$k" in vmpt|vwpt|vxpt) ARGO_KEY="$k"; break ;; esac
+            done
+            [[ -n "$ARGO_KEY" ]] || die "Argo 需要先选择 vmpt / vwpt / vxpt 之一"
+            read -r -p "固定隧道域名（留空=临时隧道）：" ARGO_DOMAIN || true
+            if [[ -n "$ARGO_DOMAIN" ]]; then
+                read -r -p "固定隧道 Token：" ARGO_TOKEN || true
+            fi
+        else
+            ARGO_KEY=""; ARGO_DOMAIN=""; ARGO_TOKEN=""
         fi
-    else
-        ARGO_KEY=""; ARGO_DOMAIN=""; ARGO_TOKEN=""
     fi
 
     read -r -p "启用 WARP 出站？[y/N]：" yn || true
@@ -307,10 +307,12 @@ if (( INTERACTIVE )); then
     fi
 fi
 
-PROTOCOLS="${PROTOCOLS:-$(default_protocols)}"
+PROTOCOLS="${PROTOCOLS:-}"
 PROTOCOLS="${PROTOCOLS//,/ }"
 PROTOCOLS="$(echo "$PROTOCOLS" | xargs)"
-[[ -n "$PROTOCOLS" ]] || die "至少选择一个节点"
+if [[ -z "$PROTOCOLS" ]] && (( PANEL == 0 )); then
+    die "没有选择节点，也没有安装面板：至少安装其中一个"
+fi
 
 # 端口：--ports 按选择顺序分配；--port 优先；其余用默认
 declare -a SEL_KEYS=()
@@ -402,12 +404,16 @@ fi
 # 摘要
 echo
 echo "================ 安装摘要 ================"
-for k in "${SEL_KEYS[@]}"; do printf '  %-32s %s\n' "$(label_of "$k")" "${FINAL_PORT[$k]}"; done
+if (( ${#SEL_KEYS[@]} == 0 )); then
+    echo "  节点: 不安装（仅面板）"
+else
+    for k in "${SEL_KEYS[@]}"; do printf '  %-32s %s\n' "$(label_of "$k")" "${FINAL_PORT[$k]}"; done
+fi
 echo "  管理面板: $([[ $PANEL == 1 ]] && echo "端口 $PANEL_PORT" || echo 不安装)"
 echo "  Argo 隧道: ${ARGO_KEY:-关闭}"
 echo "  WARP 出站: ${WARP_VAL:-关闭}"
 echo "  EasyTier 中继: $([[ $EASYTIER == 1 ]] && echo "端口 $ET_PORT（TCP+UDP），etmgr $ETMGR_PORT" || echo 不安装)"
-echo "  UUID: $UUID_ARG"
+(( ${#SEL_KEYS[@]} )) && echo "  UUID: $UUID_ARG"
 echo "========================================="
 if (( INTERACTIVE )); then
     read -r -p "确认安装？[Y/n]：" ok || true
@@ -434,15 +440,20 @@ ln -sfn "$PREFIX/bin/ams" /usr/local/bin/ams
 # ---------- EasyTier 中继（可选） ----------
 (( EASYTIER )) && install_easytier
 
-# ---------- 部署节点 ----------
-APPLY=(apply --protocols "$PROTOCOLS" --uuid "$UUID_ARG")
-for k in "${SEL_KEYS[@]}"; do APPLY+=(--port "$k=${FINAL_PORT[$k]}"); done
-[[ -n "$NAME_PREFIX" ]] && APPLY+=(--name "$NAME_PREFIX")
-[[ -n "$ARGO_KEY" ]] && APPLY+=(--argo "$ARGO_KEY")
-[[ -n "$ARGO_DOMAIN" ]] && APPLY+=(--argo-domain "$ARGO_DOMAIN" --argo-token "$ARGO_TOKEN")
-[[ -n "$WARP_VAL" ]] && APPLY+=(--warp "$WARP_VAL")
+# ---------- 部署节点（默认不装，仅面板） ----------
+if [[ -n "$PROTOCOLS" ]]; then
+    APPLY=(apply --protocols "$PROTOCOLS" --uuid "$UUID_ARG")
+    for k in "${SEL_KEYS[@]}"; do APPLY+=(--port "$k=${FINAL_PORT[$k]}"); done
+    [[ -n "$NAME_PREFIX" ]] && APPLY+=(--name "$NAME_PREFIX")
+    [[ -n "$ARGO_KEY" ]] && APPLY+=(--argo "$ARGO_KEY")
+    [[ -n "$ARGO_DOMAIN" ]] && APPLY+=(--argo-domain "$ARGO_DOMAIN" --argo-token "$ARGO_TOKEN")
+    [[ -n "$WARP_VAL" ]] && APPLY+=(--warp "$WARP_VAL")
 
-"$PREFIX/bin/ams" "${APPLY[@]}"
+    "$PREFIX/bin/ams" "${APPLY[@]}"
+else
+    log "未选择节点：跳过 argosbx 部署，仅安装管理面板"
+    log "之后可随时补装：ams apply --protocols vlpt,hypt"
+fi
 
 # ---------- 面板 ----------
 if (( PANEL )); then
@@ -503,9 +514,11 @@ fi
 # ---------- 收尾 ----------
 echo
 printf "${G}========== 安装完成 ==========${N}\n"
-echo "节点入口："
-"$PREFIX/bin/ams" nodes || true
-echo
+if [[ -n "$PROTOCOLS" ]]; then
+    echo "节点入口："
+    "$PREFIX/bin/ams" nodes || true
+    echo
+fi
 if (( PANEL )); then
     echo "管理面板：http://${PUBLIC_IP:-<公网IP>}:${PANEL_PORT}/"
     echo "账号：admin"
