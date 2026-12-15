@@ -1,0 +1,1193 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""AMS 轻量管理面板（小内存服务器）
+
+只依赖 Python 3 标准库；默认监听 0.0.0.0:18080。
+功能：概览 / 服务启停 / 节点与订阅 / 日志 / 重新部署 / 改密码。
+"""
+
+import base64
+import hashlib
+import html
+import hmac
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+PREFIX = os.path.dirname(APP_DIR)
+ENV_FILE = os.environ.get("AMS_PANEL_ENV", "/etc/ams/panel.env")
+
+
+def load_env(path):
+    data = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                    val = val[1:-1]
+                data[key.strip()] = val
+    except OSError:
+        pass
+    return data
+
+
+_FILE_ENV = load_env(ENV_FILE)
+
+
+def cfg(key, default=""):
+    return os.environ.get(key, _FILE_ENV.get(key, default))
+
+
+BIND = cfg("PANEL_BIND", "0.0.0.0")
+PORT = int(cfg("PANEL_PORT", "18080"))
+PANEL_USER = cfg("PANEL_USER", "admin")
+PASS_HASH = cfg("PANEL_PASS_HASH", "")
+SESSION_SECRET = cfg("SESSION_SECRET", "")
+SUB_TOKEN = cfg("SUB_TOKEN", "")
+AGS_HOME = cfg("AMS_HOME", os.path.expanduser("~/agsbx"))
+ET_HOME = cfg("ET_HOME", os.path.join(PREFIX, "easytier"))
+AMS_CONF = cfg("AMS_CONF", "/etc/ams/nodes.env")
+AMS_BIN = cfg("AMS_BIN", os.path.join(PREFIX, "bin", "ams"))
+DRY_RUN = cfg("AMS_DRY_RUN", "0") == "1"
+SESSION_TTL = 8 * 3600
+MAX_BODY = 64 * 1024
+
+HAS_SYSTEMD = bool(shutil.which("systemctl")) and os.path.isdir("/run/systemd/system")
+
+VERSION = "dev"
+try:
+    with open(os.path.join(PREFIX, "VERSION"), encoding="utf-8") as _fh:
+        VERSION = _fh.read().strip() or VERSION
+except OSError:
+    pass
+
+SERVICES = [
+    {"name": "xr", "label": "Xray", "unit": "xr", "match": "/agsbx/xray"},
+    {"name": "sb", "label": "Sing-box", "unit": "sb", "match": "/agsbx/sing-box"},
+    {"name": "argo", "label": "Cloudflared", "unit": "argo", "match": "/agsbx/cloudflared"},
+    {"name": "panel", "label": "管理面板", "unit": "ams-panel", "match": "panel.py"},
+]
+
+# EasyTier 中继是可选组件，装了才出现在服务/日志页
+if os.path.isfile(os.path.join(ET_HOME, "etmgr.py")):
+    SERVICES += [
+        {"name": "et", "label": "EasyTier 中继", "unit": "et", "match": "easytier/bin/easytier-core"},
+        {"name": "etmgr", "label": "etmgr 管理页", "unit": "etmgr", "match": "easytier/etmgr.py"},
+    ]
+
+PROTOCOLS = []
+try:
+    with open(os.path.join(PREFIX, "lib", "protocols.tsv"), encoding="utf-8") as _fh:
+        for _line in _fh:
+            if _line.startswith("#") or not _line.strip():
+                continue
+            p = _line.rstrip("\n").split("\t")
+            if len(p) >= 7:
+                PROTOCOLS.append(
+                    {
+                        "key": p[0],
+                        "label": p[1],
+                        "engine": p[2],
+                        "port_file": p[3],
+                        "default_port": int(p[4]),
+                        "default": p[5] == "1",
+                        "group": p[6],
+                    }
+                )
+except OSError:
+    pass
+
+PROTO_KEYS = {p["key"] for p in PROTOCOLS}
+JOB = {"proc": None, "started": 0, "log": "/var/log/ams/apply.log", "dry_done": False, "code": None}
+JOB_LOCK = threading.Lock()
+FAILS = {}
+FAILS_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------- utils
+def run(cmd, timeout=6, cwd=None):
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, errors="replace"
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+
+def read_text(path, limit=2 * 1024 * 1024):
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(limit)
+        return data.decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def read_int(path, default=0):
+    try:
+        with open(path, encoding="ascii") as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return default
+
+
+def tail(path, lines=120):
+    data = read_text(path)
+    if not data:
+        return ""
+    rows = data.splitlines()
+    return "\n".join(rows[-lines:])
+
+
+def human_bytes(num):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024 or unit == "TB":
+            return f"{num:.1f}{unit}" if unit != "B" else f"{num}B"
+        num /= 1024.0
+    return f"{num:.1f}TB"
+
+
+def proc_list():
+    items = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            rss = 0
+            with open(f"/proc/{pid}/status", encoding="ascii") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        rss = int(line.split()[1])
+                        break
+            items.append((int(pid), cmd, rss))
+        except (OSError, ValueError):
+            continue
+    return items
+
+
+def match_procs(needle):
+    rows = []
+    for pid, cmd, rss in proc_list():
+        if needle == "panel.py":
+            hit = "panel.py" in cmd
+        else:
+            hit = needle in cmd and "panel.py" not in cmd
+        if hit:
+            rows.append((pid, rss))
+    return rows
+
+
+def service_state(svc):
+    state = "unknown"
+    pid = None
+    rss = 0
+    if HAS_SYSTEMD:
+        res = run(["systemctl", "is-active", svc["unit"]], timeout=4)
+        state = (res.stdout or res.stderr).strip() or "unknown"
+    procs = match_procs(svc["match"])
+    if procs:
+        pid = procs[0][0]
+        rss = sum(r for _, r in procs)
+        if state in ("unknown", "inactive"):
+            state = "running"
+    elif state == "active":
+        state = "active"
+    return {"name": svc["name"], "label": svc["label"], "state": state, "pid": pid, "rss_kb": rss}
+
+
+def port_of(row):
+    return read_text(os.path.join(AGS_HOME, row["port_file"]), 32).strip()
+
+
+def protocol_states():
+    out = []
+    for row in PROTOCOLS:
+        port = port_of(row)
+        item = dict(row)
+        item["port"] = port
+        item["enabled"] = bool(port)
+        out.append(item)
+    return out
+
+
+def read_conf():
+    data = {}
+    for line in read_text(AMS_CONF).splitlines():
+        if "=" in line and not line.strip().startswith("#"):
+            key, val = line.split("=", 1)
+            val = val.strip().strip("\"'")
+            data[key.strip()] = val
+    return data
+
+
+def public_host(handler):
+    host = handler.headers.get("Host", "")
+    if host:
+        return host
+    ip = run(["hostname", "-I"], timeout=2).stdout.split()
+    return f"{ip[0]}:{PORT}" if ip else f"127.0.0.1:{PORT}"
+
+
+def scheme(handler):
+    proto = handler.headers.get("X-Forwarded-Proto", "")
+    return proto if proto in ("http", "https") else "http"
+
+
+# ---------------------------------------------------------------- auth
+def password_ok(password):
+    if not PASS_HASH:
+        return False
+    try:
+        algo, salt, digest = PASS_HASH.split("$", 2)
+    except ValueError:
+        return False
+    if algo != "sha256":
+        return False
+    calc = hashlib.sha256((salt + password).encode()).hexdigest()
+    return hmac.compare_digest(calc, digest)
+
+
+def b64e(raw):
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def b64d(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def sign(payload):
+    return hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:40]
+
+
+def make_session():
+    payload = f"{int(time.time()) + SESSION_TTL}:{PANEL_USER}"
+    return b64e(payload.encode()) + "." + sign(payload)
+
+
+def check_session(cookie):
+    if not cookie or "." not in cookie or not SESSION_SECRET:
+        return None
+    payload_b64, sig = cookie.rsplit(".", 1)
+    try:
+        payload = b64d(payload_b64).decode()
+        exp, user = payload.split(":", 1)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not hmac.compare_digest(sign(payload), sig):
+        return None
+    try:
+        expired = int(exp) < time.time()
+    except ValueError:
+        return None
+    if expired:
+        return None
+    return user
+
+
+def csrf_for(cookie):
+    return hmac.new(SESSION_SECRET.encode(), ("csrf:" + cookie).encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def login_allowed(ip):
+    now = time.time()
+    with FAILS_LOCK:
+        item = FAILS.get(ip)
+        if not item or now > item[1] + 300:
+            FAILS[ip] = [0, now]
+            return True
+        return item[0] < 6
+
+
+def login_failed(ip):
+    with FAILS_LOCK:
+        if ip in FAILS:
+            FAILS[ip][0] += 1
+
+
+# ---------------------------------------------------------------- jobs
+def job_state():
+    with JOB_LOCK:
+        proc = JOB["proc"]
+        running = proc is not None and proc.poll() is None
+        code = None
+        if proc is not None and not running:
+            code = proc.returncode
+        elif JOB["dry_done"]:
+            code = 0
+        return {
+            "running": running,
+            "exit": code,
+            "started": JOB["started"],
+            "log": tail(JOB["log"], 160),
+            "dry_run": DRY_RUN,
+        }
+
+
+def start_apply(payload):
+    protocols = payload.get("protocols") or []
+    if not isinstance(protocols, list) or not protocols:
+        raise ValueError("至少选择一个节点")
+    protocols = [str(p) for p in protocols]
+    for key in protocols:
+        if key not in PROTO_KEYS:
+            raise ValueError(f"未知协议：{key}")
+    ports = payload.get("ports") or {}
+    if not isinstance(ports, dict):
+        raise ValueError("ports 必须是对象")
+    seen = set()
+    cmd = [AMS_BIN, "apply", "--protocols", ",".join(protocols)]
+    for key in protocols:
+        raw = ports.get(key, "")
+        try:
+            port = int(str(raw).strip()) if str(raw).strip() else 0
+        except ValueError:
+            raise ValueError(f"{key} 端口不是数字") from None
+        if port < 1 or port > 65535:
+            raise ValueError(f"{key} 端口无效")
+        if port in seen:
+            raise ValueError(f"端口 {port} 重复")
+        seen.add(port)
+        cmd += ["--port", f"{key}={port}"]
+
+    uuid = str(payload.get("uuid", "")).strip()
+    if uuid and not re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", uuid):
+        raise ValueError("UUID 格式不正确")
+    if uuid:
+        cmd += ["--uuid", uuid]
+    name = str(payload.get("name", "")).strip()
+    if name:
+        if not re.match(r"^[A-Za-z0-9._-]{1,32}$", name):
+            raise ValueError("名称前缀只能包含字母、数字、点、下划线、连字符")
+        cmd += ["--name", name]
+    argo = str(payload.get("argo", "")).strip()
+    if argo and argo not in ("vmpt", "vwpt", "vxpt"):
+        raise ValueError("Argo 协议无效")
+    if argo:
+        if argo not in protocols:
+            raise ValueError("Argo 所用协议未被选中")
+        cmd += ["--argo", argo]
+        domain = str(payload.get("argo_domain", "")).strip()
+        token = str(payload.get("argo_token", "")).strip()
+        if domain or token:
+            if not (domain and token):
+                raise ValueError("固定隧道需要域名和 Token")
+            if not re.match(r"^[A-Za-z0-9.-]{1,253}$", domain):
+                raise ValueError("Argo 域名格式不正确")
+            if not re.match(r"^[A-Za-z0-9._~+/=-]{1,4096}$", token):
+                raise ValueError("Argo Token 含非法字符")
+            cmd += ["--argo-domain", domain, "--argo-token", token]
+    else:
+        cmd.append("--no-argo")
+    warp = str(payload.get("warp", "")).strip()
+    if warp:
+        if not re.match(r"^[a-z0-9]{1,8}$", warp):
+            raise ValueError("WARP 参数无效")
+        cmd += ["--warp", warp]
+    else:
+        cmd.append("--no-warp")
+
+    with JOB_LOCK:
+        proc = JOB["proc"]
+        if proc is not None and proc.poll() is None:
+            raise RuntimeError("已有部署任务在运行")
+        if not DRY_RUN and not os.access(AMS_BIN, os.X_OK):
+            raise RuntimeError(f"找不到可执行的 ams：{AMS_BIN}")
+        os.makedirs(os.path.dirname(JOB["log"]), exist_ok=True)
+        with open(JOB["log"], "wb") as fh:
+            fh.write(("$ " + " ".join(cmd) + "\n\n").encode())
+        JOB["started"] = int(time.time())
+        JOB["dry_done"] = False
+        JOB["code"] = None
+        if DRY_RUN:
+            with open(JOB["log"], "ab") as fh:
+                fh.write(b"[dry-run] command not executed\n")
+            JOB["proc"] = None
+            JOB["dry_done"] = True
+            JOB["code"] = 0
+            return
+        logf = open(JOB["log"], "ab")
+        try:
+            JOB["proc"] = subprocess.Popen(
+                cmd,
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        finally:
+            logf.close()
+
+
+# ---------------------------------------------------------------- handler
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AMS/" + VERSION
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        sys.stdout.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), fmt % args))
+
+    # -- response helpers
+    def _headers(self, code, ctype, length, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        )
+        self.send_header("Cache-Control", "no-store")
+        if extra:
+            for key, val in extra.items():
+                self.send_header(key, val)
+        self.end_headers()
+
+    def send_bytes(self, code, body, ctype="text/plain; charset=utf-8", extra=None):
+        self._headers(code, ctype, len(body), extra)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_text(self, code, text, ctype="text/plain; charset=utf-8", extra=None):
+        self.send_bytes(code, text.encode("utf-8"), ctype, extra)
+
+    def send_json(self, code, obj):
+        self.send_bytes(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def redirect(self, location, extra=None):
+        headers = {"Location": location}
+        if extra:
+            headers.update(extra)
+        self.send_bytes(303, b"", "text/plain; charset=utf-8", headers)
+
+    def cookie(self):
+        raw = self.headers.get("Cookie", "")
+        for part in raw.split(";"):
+            if "=" in part:
+                key, val = part.split("=", 1)
+                if key.strip() == "ams_session":
+                    return unquote(val.strip())
+        return ""
+
+    def authed(self):
+        return check_session(self.cookie())
+
+    def require_auth(self):
+        user = self.authed()
+        if not user:
+            self.send_json(401, {"error": "未登录"})
+            return None
+        return user
+
+    def require_csrf(self):
+        token = self.headers.get("X-CSRF", "")
+        expected = csrf_for(self.cookie())
+        if not token or not hmac.compare_digest(token, expected):
+            self.send_json(403, {"error": "CSRF 校验失败，请刷新页面"})
+            return False
+        return True
+
+    def body_json(self):
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        if length <= 0 or length > MAX_BODY:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {}
+
+    def body_form(self):
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        if length <= 0 or length > MAX_BODY:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", "replace")
+        parsed = parse_qs(raw)
+        return {k: v[0] for k, v in parsed.items() if v}
+
+    # -- pages
+    def login_page(self, error=""):
+        html = LOGIN_HTML.replace("__ERROR__", error)
+        self.send_text(200 if not error else 401, html, "text/html; charset=utf-8")
+
+    def app_page(self):
+        csrf = csrf_for(self.cookie())
+        page = (
+            APP_HTML.replace("__CSRF__", csrf)
+            .replace("__USER__", html.escape(PANEL_USER))
+            .replace("__VERSION__", VERSION)
+        )
+        self.send_text(200, page, "text/html; charset=utf-8")
+
+    # -- routing
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            if path == "/healthz":
+                self.send_text(200, "ok")
+            elif path == "/login":
+                if self.authed():
+                    self.redirect("/")
+                else:
+                    self.login_page("")
+            elif path == "/":
+                if self.authed():
+                    self.app_page()
+                else:
+                    self.redirect("/login")
+            elif path.startswith("/sub/"):
+                self.serve_sub(path)
+            elif path == "/api/status":
+                if self.require_auth():
+                    self.send_json(200, self.status_payload())
+            elif path == "/api/services":
+                if self.require_auth():
+                    self.send_json(200, {"services": [service_state(s) for s in SERVICES], "systemd": HAS_SYSTEMD})
+            elif path == "/api/nodes":
+                if self.require_auth():
+                    self.send_json(200, self.nodes_payload())
+            elif path == "/api/logs":
+                if self.require_auth():
+                    qs = parse_qs(parsed.query)
+                    name = (qs.get("name") or ["xr"])[0]
+                    try:
+                        lines = max(20, min(500, int((qs.get("lines") or ["120"])[0])))
+                    except ValueError:
+                        lines = 120
+                    self.send_json(200, {"name": name, "text": self.logs_payload(name, lines)})
+            elif path == "/api/job":
+                if self.require_auth():
+                    self.send_json(200, job_state())
+            elif path == "/api/settings":
+                if self.require_auth():
+                    self.send_json(200, self.settings_payload())
+            else:
+                self.send_text(404, "not found")
+        except BrokenPipeError:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(f"GET {path} error: {exc}\n")
+            self.send_json(500, {"error": "服务端错误"})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            if path == "/login":
+                form = self.body_form()
+                ip = self.client_address[0]
+                if not login_allowed(ip) or not password_ok(form.get("password", "")):
+                    login_failed(ip)
+                    time.sleep(0.4)
+                    self.login_page("账号或密码错误（或尝试过于频繁）")
+                    return
+                cookie = make_session()
+                extra = {"Set-Cookie": f"ams_session={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL}"}
+                if scheme(self) == "https":
+                    extra["Set-Cookie"] += "; Secure"
+                self.redirect("/", extra)
+                return
+            if path == "/logout":
+                self.send_bytes(303, b"", "text/plain; charset=utf-8",
+                                {"Location": "/login", "Set-Cookie": "ams_session=; Path=/; Max-Age=0; SameSite=Strict"})
+                return
+            if not self.require_auth() or not self.require_csrf():
+                return
+
+            if path == "/api/service":
+                body = self.body_json()
+                name = str(body.get("name", ""))
+                action = str(body.get("action", ""))
+                self.send_json(200, self.service_action(name, action))
+            elif path == "/api/apply":
+                try:
+                    start_apply(self.body_json())
+                except (ValueError, RuntimeError) as exc:
+                    self.send_json(400, {"error": str(exc)})
+                    return
+                self.send_json(200, {"ok": True, "job": job_state()})
+            elif path == "/api/password":
+                body = self.body_json()
+                old = str(body.get("old", ""))
+                new = str(body.get("new", ""))
+                if not password_ok(old):
+                    self.send_json(400, {"error": "原密码不正确"})
+                    return
+                if len(new) < 8:
+                    self.send_json(400, {"error": "新密码至少 8 位"})
+                    return
+                self.save_password(new)
+                self.send_json(200, {"ok": True, "message": "密码已保存，下次登录生效"})
+            else:
+                self.send_text(404, "not found")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(f"POST {path} error: {exc}\n")
+            self.send_json(500, {"error": "服务端错误"})
+
+    # -- API payloads
+    def status_payload(self):
+        meminfo = {}
+        for line in read_text("/proc/meminfo").splitlines():
+            if ":" in line:
+                key, val = line.split(":", 1)
+                meminfo[key] = int(val.strip().split()[0]) if val.strip().split() else 0
+        total = meminfo.get("MemTotal", 0)
+        avail = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+        used = max(0, total - avail)
+        swap_total = meminfo.get("SwapTotal", 0)
+        swap_free = meminfo.get("SwapFree", 0)
+        load = os.getloadavg() if hasattr(os, "getloadavg") else (0, 0, 0)
+        disk = shutil.disk_usage("/")
+        uptime = float(read_text("/proc/uptime").split()[0] or 0) if read_text("/proc/uptime") else 0
+        host = read_text("/etc/hostname").strip() or os.uname().nodename
+        ip = ""
+        res = run(["hostname", "-I"], timeout=2)
+        if res.stdout.strip():
+            ip = res.stdout.split()[0]
+        return {
+            "host": host,
+            "kernel": os.uname().release,
+            "uptime": int(uptime),
+            "load": [round(x, 2) for x in load],
+            "memory": {
+                "total_kb": total,
+                "used_kb": used,
+                "available_kb": avail,
+                "percent": round(used * 100.0 / total, 1) if total else 0,
+            },
+            "swap": {
+                "total_kb": swap_total,
+                "used_kb": max(0, swap_total - swap_free),
+            },
+            "disk": {
+                "total": disk.total,
+                "used": disk.used,
+                "free": disk.free,
+                "percent": round(disk.used * 100.0 / disk.total, 1),
+            },
+            "ip": ip,
+            "services": [service_state(s) for s in SERVICES],
+            "protocols": protocol_states(),
+            "job": job_state(),
+            "systemd": HAS_SYSTEMD,
+            "version": VERSION,
+        }
+
+    def nodes_payload(self):
+        links = [x for x in read_text(os.path.join(AGS_HOME, "jhsub.txt")).splitlines() if x.strip()]
+        uuid = read_text(os.path.join(AGS_HOME, "uuid"), 80).strip()
+        host = public_host(self)
+        base = f"{scheme(self)}://{host}/sub/{SUB_TOKEN}"
+        conf = read_conf()
+        return {
+            "uuid": uuid,
+            "name": conf.get("AMS_NAME", ""),
+            "links": links[:200],
+            "subs": {
+                "clash": f"{base}/clash.yaml",
+                "singbox": f"{base}/singbox.json",
+                "links": f"{base}/links.txt",
+                "base64": f"{base}/base64.txt",
+            },
+            "files": {
+                "clash": os.path.isfile(os.path.join(AGS_HOME, "clmi.yaml")),
+                "singbox": os.path.isfile(os.path.join(AGS_HOME, "sbox.json")),
+            },
+        }
+
+    def logs_payload(self, name, lines):
+        if name not in ("xr", "sb", "argo", "panel", "et", "etmgr"):
+            return "无效日志源"
+        unit = "ams-panel" if name == "panel" else name
+        if HAS_SYSTEMD:
+            res = run(["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"], timeout=8)
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout
+        files = {
+            "argo": os.path.join(AGS_HOME, "argo.log"),
+            "et": os.path.join(ET_HOME, "logs", "core.log"),
+            "etmgr": os.path.join(ET_HOME, "logs", "etmgr.log"),
+            "panel": "/var/log/ams/panel.log",
+            "xr": "/var/log/ams/xr.log",
+            "sb": "/var/log/ams/sb.log",
+        }
+        path = files.get(name, "")
+        text = tail(path, lines) if path else ""
+        return text or "暂无日志（服务可能未启动，或系统使用 journald）"
+
+    def settings_payload(self):
+        data = {
+            "bind": BIND,
+            "port": PORT,
+            "user": PANEL_USER,
+            "home": AGS_HOME,
+            "conf": AMS_CONF,
+            "bin": AMS_BIN,
+            "dry_run": DRY_RUN,
+            "version": VERSION,
+        }
+        et_env = load_env(cfg("AMS_ET_ENV", "/etc/ams/easytier.env"))
+        if os.path.isfile(os.path.join(ET_HOME, "etmgr.py")):
+            mgr_port = et_env.get("ETMGR_PORT", "30291")
+            data["easytier"] = {
+                "port": et_env.get("ET_PORT", "30168"),
+                "etmgr_port": mgr_port,
+                "etmgr_url": f"http://{cfg('AMS_PUBLIC_HOST') or BIND}:{mgr_port}/",
+            }
+        return data
+
+    def service_action(self, name, action):
+        svc = next((s for s in SERVICES if s["name"] == name), None)
+        if not svc:
+            return {"error": "未知服务"}
+        if name == "panel":
+            return {"error": "面板自身请在 SSH 中用 systemctl restart ams-panel"}
+        if action not in ("start", "stop", "restart"):
+            return {"error": "未知操作"}
+        if not HAS_SYSTEMD:
+            return {"error": "当前系统没有 systemd，请用 ams 命令管理"}
+        if DRY_RUN:
+            return {"ok": True, "output": f"[dry-run] systemctl {action} {svc['unit']}"}
+        res = run(["systemctl", action, svc["unit"]], timeout=15)
+        time.sleep(1)
+        state = service_state(svc)
+        return {
+            "ok": res.returncode == 0,
+            "output": (res.stdout + res.stderr).strip() or "(无输出)",
+            "state": state,
+        }
+
+    def save_password(self, new_password):
+        global PASS_HASH
+        salt = os.urandom(8).hex()
+        digest = hashlib.sha256((salt + new_password).encode()).hexdigest()
+        PASS_HASH = f"sha256${salt}${digest}"
+        lines = []
+        found = False
+        try:
+            with open(ENV_FILE, encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("PANEL_PASS_HASH="):
+                        lines.append(f"PANEL_PASS_HASH={PASS_HASH}\n")
+                        found = True
+                    else:
+                        lines.append(line)
+        except OSError:
+            lines = []
+        if not found:
+            lines.append(f"PANEL_PASS_HASH={PASS_HASH}\n")
+        tmp = ENV_FILE + ".tmp"
+        parent = os.path.dirname(ENV_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.writelines(lines)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, ENV_FILE)
+
+    # -- subscription files
+    def serve_sub(self, path):
+        parts = path.split("/")
+        if len(parts) != 4 or parts[1] != "sub":
+            self.send_text(404, "not found")
+            return
+        token, filename = parts[2], parts[3]
+        if not SUB_TOKEN or not hmac.compare_digest(token, SUB_TOKEN):
+            self.send_text(404, "not found")
+            return
+        mapping = {
+            "links.txt": ("jhsub.txt", "text/plain; charset=utf-8"),
+            "clash.yaml": ("clmi.yaml", "text/yaml; charset=utf-8"),
+            "singbox.json": ("sbox.json", "application/json; charset=utf-8"),
+        }
+        if filename == "base64.txt":
+            raw = read_text(os.path.join(AGS_HOME, "jhsub.txt")).encode()
+            if not raw:
+                self.send_text(404, "not ready")
+                return
+            self.send_text(200, base64.b64encode(raw).decode())
+            return
+        if filename not in mapping:
+            self.send_text(404, "not found")
+            return
+        src, ctype = mapping[filename]
+        data = read_text(os.path.join(AGS_HOME, src))
+        if not data:
+            self.send_text(404, "not ready")
+            return
+        self.send_text(200, data, ctype)
+
+
+# ---------------------------------------------------------------- pages
+LOGIN_HTML = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AMS 登录</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1020;color:#e6edf3;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
+.box{width:min(360px,92vw);background:#121a2e;border:1px solid #24304d;border-radius:14px;padding:28px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+h1{margin:0 0 4px;font-size:20px}
+p.sub{margin:0 0 22px;color:#8b9bb4;font-size:12px}
+label{display:block;font-size:12px;color:#a9b7cc;margin-bottom:6px}
+input{width:100%;padding:11px 12px;border-radius:9px;border:1px solid #2b3a5c;background:#0b1222;color:#e6edf3;font-size:14px;outline:none}
+input:focus{border-color:#3b82f6}
+button{margin-top:16px;width:100%;padding:11px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-weight:600;font-size:14px;cursor:pointer}
+button:hover{background:#1d4ed8}
+.err{margin:0 0 14px;padding:9px 11px;border-radius:8px;background:#3b1219;border:1px solid #6b1f2b;color:#ffb4bf;font-size:12px}
+.foot{margin-top:18px;color:#5f6f88;font-size:11px;text-align:center}
+</style></head>
+<body>
+<form class="box" method="post" action="/login">
+  <h1>AMS 管理面板</h1>
+  <p class="sub">小内存服务器 · 节点与服务管理</p>
+  __ERROR__
+  <label for="password">登录密码</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+  <button type="submit">登录</button>
+  <div class="foot">默认用户 admin · 密码见 /root/ams-panel.txt</div>
+</form>
+</body></html>
+"""
+
+APP_HTML = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AMS 管理面板</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--card:#121a2e;--line:#24304d;--text:#e6edf3;--muted:#8b9bb4;--blue:#3b82f6;--green:#22c55e;--red:#ef4444;--amber:#f59e0b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line);background:#0e1526;position:sticky;top:0;z-index:5}
+header h1{margin:0;font-size:16px;font-weight:700;letter-spacing:.2px}
+header h1 span{color:var(--muted);font-weight:400;font-size:12px;margin-left:6px}
+header .grow{flex:1}
+.pill{font-size:11px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+.pill.ok{color:#86efac;border-color:#14532d;background:#052e16}
+.pill.bad{color:#fca5a5;border-color:#7f1d1d;background:#2a0b0b}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:#18233c;color:var(--text);padding:7px 12px;border-radius:8px}
+button:hover{border-color:#3a4a6e;background:#1d2a47}
+button.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+button.primary:hover{background:#1d4ed8}
+button.danger{background:#3b1219;border-color:#6b1f2b;color:#ffb4bf}
+button.mini{padding:4px 9px;font-size:12px}
+nav{display:flex;gap:2px;padding:0 14px;border-bottom:1px solid var(--line);background:#0e1526;overflow:auto}
+nav a{padding:11px 14px;color:var(--muted);text-decoration:none;font-size:13px;border-bottom:2px solid transparent;white-space:nowrap}
+nav a.on{color:#fff;border-bottom-color:var(--blue)}
+main{padding:20px;max-width:1100px;margin:0 auto}
+section{display:none}
+section.on{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px}
+.card h3{margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:500}
+.card .big{font-size:22px;font-weight:700}
+.card .small{font-size:11px;color:var(--muted);margin-top:2px}
+.bar{height:6px;border-radius:99px;background:#1e293b;margin-top:9px;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#22d3ee)}
+.bar.warn i{background:linear-gradient(90deg,#f59e0b,#ef4444)}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:middle}
+th{color:var(--muted);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.5px;background:#0f172a}
+tr:last-child td{border-bottom:0}
+.dot{display:inline-block;width:7px;height:7px;border-radius:99px;margin-right:6px;background:#64748b}
+.dot.ok{background:var(--green)}.dot.bad{background:var(--red)}.dot.warn{background:var(--amber)}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+pre{background:#080d19;border:1px solid var(--line);border-radius:10px;padding:13px;overflow:auto;max-height:420px;font-size:12px;white-space:pre-wrap;word-break:break-all}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row>*{margin:0}
+.spacer{flex:1}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+.linkbox{display:flex;gap:8px;margin-top:6px}
+.linkbox input{flex:1;min-width:0;padding:7px 9px;border-radius:7px;border:1px solid var(--line);background:#0b1222;color:var(--text);font-size:12px}
+.protos{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin:10px 0 16px}
+.proto{display:flex;align-items:center;gap:9px;background:#0f172a;border:1px solid var(--line);border-radius:9px;padding:9px 11px}
+.proto input[type=checkbox]{width:16px;height:16px;accent-color:#2563eb}
+.proto .name{flex:1;font-size:12px}
+.proto input[type=number]{width:76px;padding:5px 7px;border-radius:6px;border:1px solid var(--line);background:#0b1222;color:var(--text);font-size:12px}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px}
+.field label{font-size:12px;color:var(--muted)}
+.field input{max-width:420px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:#0b1222;color:var(--text)}
+h2{font-size:15px;margin:0 0 12px}
+h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:uppercase;letter-spacing:.5px}
+.toast{position:fixed;right:16px;bottom:16px;background:#13233f;border:1px solid #2b4670;color:#dbeafe;padding:10px 14px;border-radius:9px;font-size:12px;opacity:0;transform:translateY(8px);transition:.2s;z-index:20;max-width:70vw}
+.toast.on{opacity:1;transform:none}
+@media(max-width:600px){main{padding:12px}header{padding:12px}th:nth-child(3),td:nth-child(3){display:none}}
+</style></head>
+<body>
+<header>
+  <h1>AMS<span>小服务器管理面板</span></h1>
+  <span class="pill" id="statePill">连接中</span>
+  <div class="grow"></div>
+  <span class="small muted" id="userBox">__USER__</span>
+  <button class="mini" id="logout">退出</button>
+</header>
+<nav>
+  <a href="#" data-tab="overview" class="on">概览</a>
+  <a href="#" data-tab="services">服务</a>
+  <a href="#" data-tab="nodes">节点</a>
+  <a href="#" data-tab="logs">日志</a>
+  <a href="#" data-tab="deploy">部署</a>
+  <a href="#" data-tab="settings">设置</a>
+</nav>
+<main>
+<section id="tab-overview" class="on">
+  <div class="grid">
+    <div class="card"><h3>内存</h3><div class="big" id="memBig">-</div><div class="bar" id="memBar"><i style="width:0"></i></div><div class="small" id="memSmall">-</div></div>
+    <div class="card"><h3>负载（1/5/15 分钟）</h3><div class="big" id="loadBig">-</div><div class="small" id="loadSmall">-</div></div>
+    <div class="card"><h3>磁盘</h3><div class="big" id="diskBig">-</div><div class="bar" id="diskBar"><i style="width:0"></i></div><div class="small" id="diskSmall">-</div></div>
+    <div class="card"><h3>运行时间</h3><div class="big" id="uptimeBig">-</div><div class="small" id="hostSmall">-</div></div>
+  </div>
+  <h3 class="sec">服务状态</h3>
+  <table><thead><tr><th>服务</th><th>状态</th><th>PID</th><th>内存</th></tr></thead><tbody id="svcMini"></tbody></table>
+  <h3 class="sec">节点</h3>
+  <table><thead><tr><th>协议</th><th>端口</th><th>状态</th></tr></thead><tbody id="nodeMini"></tbody></table>
+</section>
+
+<section id="tab-services">
+  <h2>服务管理</h2>
+  <p class="small muted">启停由 systemd 接管；Xray / Sing-box 已加 32MiB GOMEMLIMIT 与 56M 内存上限。</p>
+  <table><thead><tr><th>服务</th><th>状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody id="svcRows"></tbody></table>
+</section>
+
+<section id="tab-nodes">
+  <h2>节点与订阅</h2>
+  <div class="row"><button id="refreshNodes" class="mini">刷新</button><span class="small muted" id="nodeMeta"></span></div>
+  <h3 class="sec">订阅地址</h3>
+  <div id="subBox"></div>
+  <h3 class="sec">分享链接</h3>
+  <pre id="linksBox">-</pre>
+</section>
+
+<section id="tab-logs">
+  <h2>日志</h2>
+  <div class="row">
+    <select id="logName">
+      <option value="xr">Xray</option>
+      <option value="sb">Sing-box</option>
+      <option value="argo">Cloudflared</option>
+      <option value="panel">面板</option>
+    </select>
+    <select id="logLines"><option>60</option><option selected>120</option><option>300</option></select>
+    <button id="loadLogs" class="mini">刷新</button>
+    <span class="small muted" id="logMeta"></span>
+  </div>
+  <pre id="logBox">加载中…</pre>
+</section>
+
+<section id="tab-deploy">
+  <h2>重新部署节点</h2>
+  <p class="small muted">默认勾选图中的 5 个节点。改动会重建 Xray / Sing-box 配置并重启内核，约 10–40 秒。</p>
+  <div class="protos" id="protoBox"></div>
+  <div class="grid">
+    <div class="field"><label>UUID（留空沿用）</label><input id="uuidInput" placeholder="自动生成"></div>
+    <div class="field"><label>节点名称前缀</label><input id="nameInput" placeholder="可选"></div>
+    <div class="field"><label>Argo 隧道</label>
+      <select id="argoSelect"><option value="">关闭</option><option value="vmpt">Vmess-ws</option><option value="vwpt">Vless-ws-enc</option><option value="vxpt">Vless-xhttp-enc</option></select>
+    </div>
+    <div class="field"><label>WARP 出站</label>
+      <select id="warpSelect"><option value="">关闭</option><option value="sx">sx（双内核）</option><option value="s">仅 Sing-box</option><option value="x">仅 Xray</option></select>
+    </div>
+  </div>
+  <div class="row"><button class="primary" id="applyBtn">开始部署</button><span class="small muted">部署期间不要关闭页面</span></div>
+  <h3 class="sec">部署日志</h3>
+  <pre id="applyLog">-</pre>
+</section>
+
+<section id="tab-settings">
+  <h2>设置</h2>
+  <div class="card">
+    <h3>修改面板密码</h3>
+    <div class="field"><label>原密码</label><input id="oldPass" type="password" autocomplete="current-password"></div>
+    <div class="field"><label>新密码（至少 8 位）</label><input id="newPass" type="password" autocomplete="new-password"></div>
+    <button class="primary" id="savePass">保存</button>
+  </div>
+  <h3 class="sec">运行信息</h3>
+  <pre id="settingsBox">-</pre>
+</section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const CSRF="__CSRF__";
+const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let lastStatus=null, jobTimer=null;
+
+function toast(msg,ms=2600){const t=$("#toast");t.textContent=msg;t.classList.add("on");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("on"),ms);}
+async function api(path,opts={}){
+  opts.headers=Object.assign({},opts.headers||{});
+  if(opts.method&&opts.method!=="GET") opts.headers["X-CSRF"]=CSRF;
+  if(opts.body&&typeof opts.body!=="string"){opts.headers["Content-Type"]="application/json";opts.body=JSON.stringify(opts.body);}
+  const r=await fetch(path,opts);
+  if(r.status===401){location="/login";throw new Error("未登录");}
+  const txt=await r.text();
+  let data; try{data=JSON.parse(txt);}catch(e){data=txt;}
+  if(!r.ok) throw new Error((data&&data.error)||txt||("HTTP "+r.status));
+  return data;
+}
+function fmtBytes(kb){if(!kb)return"0 MB";const mb=kb/1024;return mb>=1024?(mb/1024).toFixed(1)+" GB":mb.toFixed(0)+" MB";}
+function fmtDur(sec){sec=Math.max(0,sec|0);const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60);return d?`${d}天 ${h}小时`:(h?`${h}小时 ${m}分`:`${m}分钟`);}
+function stateDot(s){const ok=["active","running","active (running)"].includes(s);const bad=["failed","inactive","dead"].includes(s);return `<span class="dot ${ok?"ok":bad?"bad":"warn"}"></span>${esc(s)}`;}
+
+function setTab(name){
+  document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.tab===name));
+  document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
+  if(name==="logs")loadLogs();
+  if(name==="nodes")loadNodes();
+  if(name==="deploy")renderProtos();
+  if(name==="settings")loadSettings();
+}
+document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();setTab(a.dataset.tab);});
+
+async function loadStatus(){
+  let d;
+  try{d=await api("/api/status");}catch(e){$("#statePill").className="pill bad";$("#statePill").textContent="断开";return;}
+  lastStatus=d;
+  $("#statePill").className="pill ok";$("#statePill").textContent="运行中";
+  const m=d.memory,mb=m.total_kb/1024;
+  $("#memBig").textContent=(m.used_kb/1024).toFixed(0)+" / "+mb.toFixed(0)+" MB";
+  $("#memSmall").textContent=m.percent+"% 已用 · 可用 "+fmtBytes(m.available_kb);
+  const bar=$("#memBar");bar.classList.toggle("warn",m.percent>85);bar.querySelector("i").style.width=Math.min(100,m.percent)+"%";
+  $("#loadBig").textContent=d.load.join("  ");
+  $("#loadSmall").textContent="1 / 5 / 15 分钟平均";
+  $("#diskBig").textContent=fmtBytes(d.disk.used/1024)+" / "+fmtBytes(d.disk.total/1024);
+  $("#diskSmall").textContent=d.disk.percent+"% 已用 · 剩余 "+fmtBytes(d.disk.free/1024);
+  $("#diskBar").querySelector("i").style.width=d.disk.percent+"%";
+  $("#uptimeBig").textContent=fmtDur(d.uptime);
+  $("#hostSmall").textContent=d.host+" · "+d.kernel+" · "+d.ip;
+  const rows=d.services.map(s=>`<tr><td>${esc(s.label)}</td><td>${stateDot(s.state)}</td><td>${s.pid||"-"}</td><td>${s.rss_kb?fmtBytes(s.rss_kb):"-"}</td></tr>`).join("");
+  $("#svcMini").innerHTML=rows;$("#svcRows").innerHTML=rows.replace(/<\/tr>/g,"</tr>");
+  $("#nodeMini").innerHTML=d.protocols.filter(p=>p.enabled).map(p=>`<tr><td>${esc(p.label)}</td><td><code>${esc(p.port)}</code></td><td><span class="dot ok"></span>已启用</td></tr>`).join("")||`<tr><td colspan="3" class="muted">尚未部署</td></tr>`;
+  // services tab: add buttons
+  $("#svcRows").querySelectorAll("tr").forEach((tr,i)=>{
+    const s=d.services[i];if(!s)return;
+    const td=document.createElement("td");
+    if(s.name==="panel"){td.innerHTML=`<span class="small muted">-</span>`;}
+    else{td.innerHTML=`<button class="mini" data-svc="${s.name}" data-act="restart">重启</button> <button class="mini" data-svc="${s.name}" data-act="stop">停止</button> <button class="mini" data-svc="${s.name}" data-act="start">启动</button>`;}
+    tr.appendChild(td);
+  });
+  $("#svcRows").querySelectorAll("button[data-svc]").forEach(b=>b.onclick=()=>svcAction(b.dataset.svc,b.dataset.act));
+  if(d.job&&d.job.running)startJobPoll();
+}
+async function svcAction(name,action){
+  if(!confirm(`确定 ${action} ${name}？`))return;
+  try{const r=await api("/api/service",{method:"POST",body:{name,action}});toast(r.ok?"操作完成":("失败："+(r.output||r.error)));}catch(e){toast("失败："+e.message);}
+  loadStatus();
+}
+async function loadNodes(){
+  try{
+    const d=await api("/api/nodes");
+    $("#nodeMeta").textContent=d.uuid?("UUID "+d.uuid+(d.name?" · 前缀 "+d.name:"")):"尚未部署";
+    const subs=[
+      ["Clash / mihomo",d.subs.clash,d.files.clash],
+      ["Sing-box",d.subs.singbox,d.files.singbox],
+      ["分享链接",d.subs.links,true],
+      ["Base64 订阅",d.subs.base64,true],
+    ];
+    $("#subBox").innerHTML=subs.map(([n,u,ok])=>`<div class="linkbox"><span class="small" style="width:110px">${esc(n)}</span><input readonly value="${esc(u)}" ${ok?"":"disabled"}><button class="mini" data-copy="${esc(u)}">复制</button></div>`).join("");
+    $("#subBox").querySelectorAll("button[data-copy]").forEach(b=>b.onclick=()=>copy(b.dataset.copy));
+    $("#linksBox").textContent=d.links.length?d.links.join("\n"):"尚未生成节点链接";
+  }catch(e){toast("节点读取失败："+e.message);}
+}
+function copy(text){navigator.clipboard?.writeText(text).then(()=>toast("已复制")).catch(()=>toast("复制失败，请手动选择"));}
+async function loadLogs(){
+  const name=$("#logName").value,lines=$("#logLines").value;
+  $("#logMeta").textContent="加载中…";
+  try{const d=await api(`/api/logs?name=${encodeURIComponent(name)}&lines=${lines}`);$("#logBox").textContent=d.text;$("#logMeta").textContent=new Date().toLocaleTimeString();}
+  catch(e){$("#logBox").textContent="读取失败："+e.message;$("#logMeta").textContent="";}
+}
+$("#loadLogs").onclick=loadLogs;$("#logName").onchange=loadLogs;$("#logLines").onchange=loadLogs;
+$("#refreshNodes").onclick=loadNodes;
+
+function renderProtos(){
+  if(!lastStatus){loadStatus().then(renderProtos);return;}
+  const cur={};lastStatus.protocols.forEach(p=>cur[p.key]=p);
+  $("#protoBox").innerHTML=lastStatus.protocols.map(p=>{
+    const checked=p.enabled?"checked":"";
+    return `<label class="proto"><input type="checkbox" data-key="${esc(p.key)}" ${checked}><span class="name">${esc(p.label)}<br><span class="muted small">${esc(p.key)} · ${esc(p.engine)}</span></span><input type="number" min="1" max="65535" data-port="${esc(p.key)}" value="${esc(p.port||p.default_port)}"></label>`;
+  }).join("");
+}
+async function startJobPoll(){
+  if(jobTimer)return;
+  const tick=async()=>{
+    let j;try{j=await api("/api/job");}catch(e){return;}
+    $("#applyLog").textContent=j.log||"等待输出…";
+    $("#statePill").textContent=j.running?"部署中":"运行中";
+    $("#statePill").className="pill "+(j.running?"":"ok");
+    if(!j.running){clearInterval(jobTimer);jobTimer=null;$("#applyBtn").disabled=false;toast(j.exit===0?"部署完成":"部署失败，退出码 "+j.exit);loadStatus();loadNodes();}
+  };
+  jobTimer=setInterval(tick,1200);
+  await tick();
+}
+$("#applyBtn").onclick=async()=>{
+  if(!lastStatus)return;
+  const protocols=[],ports={};
+  document.querySelectorAll("#protoBox input[type=checkbox]").forEach(c=>{if(c.checked)protocols.push(c.dataset.key);});
+  if(!protocols.length){toast("至少选择一个节点");return;}
+  for(const k of protocols){const v=document.querySelector(`#protoBox input[data-port="${k}"]`).value;ports[k]=v;}
+  const body={protocols,ports,uuid:$("#uuidInput").value.trim(),name:$("#nameInput").value.trim(),argo:$("#argoSelect").value,warp:$("#warpSelect").value};
+  if(!confirm("开始部署？现有节点会短暂中断。"))return;
+  $("#applyBtn").disabled=true;
+  try{await api("/api/apply",{method:"POST",body});$("#applyLog").textContent="任务已提交…";startJobPoll();}
+  catch(e){$("#applyBtn").disabled=false;toast("提交失败："+e.message);}
+};
+async function loadSettings(){
+  try{const d=await api("/api/settings");$("#settingsBox").textContent=JSON.stringify(d,null,2);}catch(e){$("#settingsBox").textContent="读取失败："+e.message;}
+}
+$("#savePass").onclick=async()=>{
+  const old=$("#oldPass").value,neo=$("#newPass").value;
+  if(neo.length<8){toast("新密码至少 8 位");return;}
+  try{const r=await api("/api/password",{method:"POST",body:{old,new:neo}});toast(r.message||"已保存");$("#oldPass").value="";$("#newPass").value="";}
+  catch(e){toast("失败："+e.message);}
+};
+$("#logout").onclick=async()=>{await fetch("/logout",{method:"POST"});location="/login";};
+
+loadStatus();
+setInterval(()=>{if(document.visibilityState==="visible")loadStatus();},5000);
+setInterval(()=>{if(document.visibilityState==="visible"&&$("#tab-logs").classList.contains("on"))loadLogs();},10000);
+</script>
+</body></html>
+"""
+
+
+def main():
+    if not SESSION_SECRET or not PASS_HASH:
+        sys.stderr.write("缺少 SESSION_SECRET / PANEL_PASS_HASH，请先运行 install.sh\n")
+        sys.exit(2)
+    httpd = ThreadingHTTPServer((BIND, PORT), Handler)
+    httpd.daemon_threads = True
+    sys.stdout.write(f"AMS panel listening on {BIND}:{PORT}\n")
+    sys.stdout.flush()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

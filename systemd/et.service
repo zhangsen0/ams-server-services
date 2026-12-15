@@ -1,0 +1,23 @@
+[Unit]
+Description=EasyTier 中继 core（ams-relay）
+Documentation=https://github.com/zhangsen0/ams-server-services
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=ET_HOME=/opt/ams/easytier
+EnvironmentFile=-/etc/ams/easytier.env
+ExecStart=/opt/ams/easytier/run-core.sh
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+MemoryHigh=64M
+MemoryMax=96M
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

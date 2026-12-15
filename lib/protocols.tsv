@@ -1,0 +1,16 @@
+# key	label	engine	port_file	default_port	default	group
+vlpt	Vless-tcp-reality-vision	xray	port_vl_re	29401	1	xray
+xhpt	Vless-xhttp-reality-enc	xray	port_xh	29405	0	xray
+vxpt	Vless-xhttp-enc	xray	port_vx	29402	1	xray
+vwpt	Vless-ws-enc	xray	port_vw	29406	0	xray
+xupt	Vless-xhttp-tls-UDP	xray	port_xu	29407	0	xray
+xcpt	Vless-xhttp-tls-TCP	xray	port_xc	29408	0	xray
+hypt	Hysteria2	singbox	port_hy2	29400	1	singbox
+tupt	Tuic	singbox	port_tu	29409	0	singbox
+anpt	AnyTLS	singbox	port_an	29410	0	singbox
+arpt	Any-reality	singbox	port_ar	29403	1	singbox
+sspt	Shadowsocks-2022	singbox	port_ss	29411	0	singbox
+nvpt	Naiveproxy	singbox	port_nv	29413	0	singbox
+snpt	Snell-V6	singbox	port_sn	29414	0	singbox
+sopt	Socks5	auto	port_so	29412	0	auto
+vmpt	Vmess-ws	auto	port_vm_ws	29404	1	auto
