@@ -1,7 +1,8 @@
 #!/bin/bash
 # etctl —— EasyTier 中继节点管理入口（无 systemd 环境同样可用）
 # 安装位置：/opt/ams/easytier/etctl，软链 /usr/local/bin/etctl
-# 用法：etctl [status|start|stop|restart|logs|args] [x]
+# 用法：etctl [status|start|stop|restart|logs|args] [core|mgr|all]
+# 默认只管中继 core；etmgr 管理服务已由 ams 面板内置，不再单独监听端口
 set -uo pipefail
 
 ET="${ET_HOME:-/opt/ams/easytier}"
@@ -52,39 +53,47 @@ PY
 cmd_status() {
     hdr "进程"
     svc_line "中继 core" "$ET/bin/easytier[-]core"
-    svc_line "etmgr 管理页" 'etmg[r]\.py'
+    svc_line "etmgr（可选）" 'etmg[r]\.py'
     svc_line "ams 管理面板" '/panel/panel\.py'
     hdr "端口"
-    for p in "$ET_PORT" "$MGR_PORT" "${AMS_PANEL_PORT:-18080}"; do
+    for p in "$ET_PORT" "${AMS_PANEL_PORT:-18080}"; do
         listening tcp "$p" && echo "  tcp/$p  LISTEN"
         listening udp "$p" && echo "  udp/$p  LISTEN"
     done
     hdr "节点"
     timeout 8 "${CLI[@]}" node 2>/dev/null | sed 's/|\s\+/| /g' || echo "  (cli 未就绪)"
-    hdr "管理页"
-    echo "  http://127.0.0.1:$MGR_PORT/ -> $(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:$MGR_PORT/" 2>/dev/null)"
+    hdr "管理入口"
+    echo "  面板内置 EasyTier 页（不自占端口）；etmgr 管理页默认不启动"
 }
 
 cmd_start() {
+    local what="${1:-core}"
     if have_sd; then
-        systemctl start et etmgr && echo "已通过 systemd 启动 et / etmgr"
+        systemctl start et && echo "已通过 systemd 启动中继 core"
+        if [[ "$what" == "all" || "$what" == "mgr" ]] && systemctl cat etmgr.service >/dev/null 2>&1; then
+            systemctl start etmgr && echo "已通过 systemd 启动 etmgr"
+        fi
         return
     fi
     mkdir -p "$ET/data" "$ET/logs"
-    pgrep -f 'etmg[r]\.py' >/dev/null || {
-        setsid nohup python3 "$ET/etmgr.py" >>"$ET/logs/etmgr.log" 2>&1 </dev/null &
-        sleep 1
-    }
+    if [[ "$what" == "all" || "$what" == "mgr" ]]; then
+        pgrep -f 'etmg[r]\.py' >/dev/null || {
+            setsid nohup python3 "$ET/etmgr.py" >>"$ET/logs/etmgr.log" 2>&1 </dev/null &
+            sleep 1
+        }
+    fi
     pgrep -f "$ET/bin/easytier[-]core" >/dev/null || {
         setsid nohup "$ET/run-core.sh" >>"$ET/logs/core.log" 2>&1 </dev/null &
         sleep 1
     }
-    echo "已启动中继 core + etmgr（nohup）"
+    echo "已启动中继 core（nohup）"
 }
 
 cmd_stop() {
     if have_sd; then
-        systemctl stop et etmgr && echo "已通过 systemd 停止 et / etmgr"
+        systemctl stop et >/dev/null 2>&1 || true
+        systemctl cat etmgr.service >/dev/null 2>&1 && systemctl stop etmgr >/dev/null 2>&1 || true
+        echo "已通过 systemd 停止 et / etmgr"
         return
     fi
     pkill -f 'etmg[r]\.py' 2>/dev/null || true
@@ -114,7 +123,7 @@ cmd_args() {
 
 case "${1:-status}" in
     status) cmd_status ;;
-    start) cmd_start ;;
+    start) shift; cmd_start "${1:-core}" ;;
     stop) cmd_stop ;;
     restart) cmd_restart ;;
     logs) shift; cmd_logs "$@" ;;

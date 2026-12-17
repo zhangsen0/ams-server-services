@@ -21,7 +21,7 @@
 | 进程管理 | systemd（无 systemd 时回退 nohup） |
 | 订阅 | 面板直接输出 Clash / Sing-box / 分享链接 / Base64，不额外跑 busybox httpd |
 | 内存保护 | `GOMEMLIMIT` + `MemoryHigh/MemoryMax`，防止内核吃爆小鸡 |
-| EasyTier 中继（可选） | `easytier-core --no-tun` + 自写 `etmgr` 管理页，安装时勾选 |
+| EasyTier 中继（可选） | `easytier-core --no-tun`，管理页已并入面板 |
 
 **默认安装只装管理面板，不装任何节点**（128M 机器先把面板跑稳，节点按需再加）。
 需要节点时用 `--all` 装图中的推荐组合，或用 `--protocols` 自选：
@@ -40,7 +40,7 @@
 > 如果确实想用镜像方式，可直接使用上游镜像 `ygkkk/argosbx`，但本项目不把它作为默认路径。
 
 **EasyTier 中继是可选组件**（默认不装）：适合需要内网穿透 / 组网的机器。
-它自带一个中继管理页（etmgr，默认 30291），端口和密码都能改。详见 [docs/easytier.md](docs/easytier.md)。
+它的管理页已**并入 ams 面板的 EasyTier 页签**（不单独占端口）：概览 / 对端 / 路由 / 流量 / 连接 / 接入模板 / 自检 / 参数 / 日志。详见 [docs/easytier.md](docs/easytier.md)。
 
 ---
 
@@ -137,6 +137,7 @@ awk -F'\t' '$1!~/^#/{printf "%-6s %-32s %s\n",$1,$2,$5}' lib/protocols.tsv
 
 - **概览**：内存 / 负载 / 磁盘 / 运行时间、服务状态、节点状态
 - **服务**：Xray / Sing-box / Cloudflared 启停与重启，显示 PID 和 RSS
+- **EasyTier**：中继一键安装 / 启停 / 重启，概览、对端、路由、流量、连接、端口实测、接入模板、自检、进程、参数编辑与日志——原 etmgr 管理页的全部功能已并入面板，**不再单独监听端口**
 - **节点**：分享链接、Clash / Sing-box / Base64 订阅地址，一键复制
 - **日志**：journald 日志尾部，可切换内核与行数
 - **部署**：勾选协议、改端口、改 UUID/前缀、Argo/WARP，实时查看部署日志
@@ -213,13 +214,12 @@ ams uninstall --purge      # 连 /opt/ams 一起删
 - Hysteria2 走 **UDP**；其余默认 TCP（xhttp-tls-UDP 例外）。
 - Argo 隧道不需要放行入站端口，但会增加一个 cloudflared 进程和 15–25MB 内存，默认关闭。
 - WARP 出站会多一个 WireGuard 出站，默认关闭。
-- 装了 EasyTier 中继时，还要放行 **中继端口（默认 30168，TCP+UDP）** 和 **etmgr 端口（默认 30291，TCP）**。
+- 装了 EasyTier 中继时，只需放行 **中继端口（默认 30168，TCP+UDP）**；管理页已内置于面板，不再单独占用端口。
 
 | 组件 | 默认端口 | 可改 |
 |---|---|---|
 | 管理面板 | 18080 | `--panel-port` |
 | EasyTier 中继 | 30168 (TCP+UDP) | `--et-port` |
-| etmgr 管理页 | 30291 | `--etmgr-port` |
 | EasyTier RPC | 15888（仅 127.0.0.1） | `/etc/ams/easytier.env` |
 
 ---
@@ -258,10 +258,9 @@ bin/ams                    CLI：部署、状态、日志、订阅、卸载
 lib/protocols.tsv          协议单一真源（key/内核/端口文件/默认端口）
 lib/easytier-install.sh    EasyTier 安装逻辑（仅 --easytier 时调用）
 panel/panel.py             单文件管理面板
-extras/easytier/           可选：中继 core 包装 + etmgr 管理页 + etctl
+extras/easytier/           可选：中继 core 包装 + etmgr 数据层（供面板调用） + etctl
 systemd/ams-panel.service  面板单元（内存上限 48M）
 systemd/et.service         中继单元（可选，内存上限 96M）
-systemd/etmgr.service      etmgr 单元（可选，内存上限 48M）
 vendor/argosbx/            原样集成的 argosbx（GPL-3.0）
 config/                    配置样例
 docs/                      协议、面板、内存、EasyTier 说明

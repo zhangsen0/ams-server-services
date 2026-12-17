@@ -15,6 +15,7 @@ ET_HOME="${ET_HOME:-$PREFIX/easytier}"
 
 die() { echo "错误：$*" >&2; exit 1; }
 log() { echo "[ams] $*"; }
+warn() { echo "[ams] 注意：$*" >&2; }
 need_root() { [[ "$(id -u)" == "0" ]] || die "需要 root 权限"; }
 has_systemd() { command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; }
 
@@ -293,7 +294,8 @@ cmd_status() {
     (( any )) || echo "（尚未部署节点，运行 ams apply）"
     echo "------------------------------------------------------------"
     local svc state units=(xr sb argo ams-panel)
-    [[ -f "$ET_ENV_FILE" ]] && units+=(et etmgr)
+    # etmgr 管理页已并入 ams 面板，不再单独作为服务出现
+    [[ -f "$ET_ENV_FILE" ]] && units+=(et)
     for svc in "${units[@]}"; do
         if has_systemd; then
             state="$(systemctl is-active "$svc" 2>/dev/null || true)"
@@ -481,6 +483,36 @@ cmd_version() {
     echo "argosbx vendored: $(grep -m1 '当前版本' "$VENDOR" 2>/dev/null | sed 's/.*：//; s/"//g')"
 }
 
+cmd_easytier_install() {
+    need_root
+    local lib="$PREFIX/lib/easytier-install.sh"
+    [[ -f "$lib" ]] || die "缺少 $lib，请重新运行 install.sh"
+    local et_port="$1" etmgr_port="$2" et_rpc_port=""
+    if [[ -z "$et_port" ]]; then
+        et_port="$(awk -F= '$1=="ET_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
+    fi
+    if [[ -z "$etmgr_port" ]]; then
+        etmgr_port="$(awk -F= '$1=="ETMGR_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
+    fi
+    et_rpc_port="$(awk -F= '$1=="ET_RPC_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
+    et_port="${et_port:-30168}"
+    etmgr_port="${etmgr_port:-30291}"
+    et_rpc_port="${et_rpc_port:-15888}"
+    local panel_port public_ip
+    panel_port="$(awk -F= '$1=="PANEL_PORT"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'" || true)"
+    panel_port="${panel_port:-18080}"
+    public_ip="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'" || true)"
+
+    # lib/easytier-install.sh 约定的调用上下文
+    PREFIX="$PREFIX" CONF_DIR="/etc/ams" ET_ENV="$ET_ENV_FILE" \
+    ET_PORT="$et_port" ETMGR_PORT="$etmgr_port" ET_RPC_PORT="$et_rpc_port" \
+    ET_VERSION="" PANEL_PORT="$panel_port" PUBLIC_IP="$public_ip" SRC="$PREFIX"
+    export PREFIX CONF_DIR ET_ENV ET_PORT ETMGR_PORT ET_RPC_PORT ET_VERSION PANEL_PORT PUBLIC_IP SRC
+    # shellcheck disable=SC1090
+    . "$lib"
+    install_easytier
+}
+
 usage() {
     cat <<'EOF'
 用法：ams <命令> [参数]
@@ -498,6 +530,8 @@ usage() {
   logs [xr|sb|argo|panel] [行数]
   nodes     输出分享链接
   sub       输出订阅地址
+  easytier-install [--et-port N] [--etmgr-port N]
+            安装/更新 EasyTier 中继（core + etmgr），供面板 EasyTier 页使用
   uninstall [--purge]
   version
 EOF
@@ -512,6 +546,17 @@ main() {
         logs)       cmd_logs "${1:-xr}" "${2:-80}" ;;
         nodes)      cmd_nodes ;;
         sub)        cmd_sub ;;
+        easytier-install)
+            local et_port="" etmgr_port=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --et-port) et_port="${2:-}"; shift 2 ;;
+                    --etmgr-port) etmgr_port="${2:-}"; shift 2 ;;
+                    --et-rpc-port) shift 2 ;;
+                    *) die "未知参数：$1" ;;
+                esac
+            done
+            cmd_easytier_install "$et_port" "$etmgr_port" ;;
         uninstall)  cmd_uninstall "${1:-}" ;;
         version)    cmd_version ;;
         ""|-h|--help|help) usage ;;

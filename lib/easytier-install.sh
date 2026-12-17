@@ -38,7 +38,12 @@ n["rpc_portal"] = "127.0.0.1:%d" % rpc
 n.setdefault("extra_args", [])
 conf.setdefault("public_domain", "")
 if pub:
-    conf["public_ip"] = pub
+    # 传入的是域名就记为对外域名，是 IP 就记为对外 IP（接入模板要用）
+    if any(ch.isalpha() for ch in pub):
+        if not conf.get("public_domain"):
+            conf["public_domain"] = pub
+    else:
+        conf["public_ip"] = pub
 tmp = conf_path + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
     json.dump(conf, f, indent=2, ensure_ascii=False)
@@ -116,29 +121,25 @@ EOF
     et_write_conf "$ET_HOME" "$ET_HASH"
 
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-        local u
-        for u in et etmgr; do
-            sed "s|/opt/ams|$PREFIX|g" "$SRC/systemd/$u.service" >"/etc/systemd/system/$u.service"
-            chmod 0644 "/etc/systemd/system/$u.service"
-        done
+        # etmgr 管理页由 ams 面板内置，不再单独起服务/占端口
+        sed "s|/opt/ams|$PREFIX|g" "$SRC/systemd/et.service" >/etc/systemd/system/et.service
+        chmod 0644 /etc/systemd/system/et.service
+        rm -f /etc/systemd/system/etmgr.service
         systemctl daemon-reload
-        systemctl enable et etmgr >/dev/null 2>&1 || true
-        systemctl restart et etmgr
+        systemctl enable et >/dev/null 2>&1 || true
+        systemctl restart et
         sleep 2
         systemctl is-active --quiet et || warn "et 未启动，查看：journalctl -u et -n 30"
-        systemctl is-active --quiet etmgr || warn "etmgr 未启动，查看：journalctl -u etmgr -n 30"
     else
         log "无 systemd，使用 nohup 运行 EasyTier"
-        "$ET_HOME/etctl" start || warn "EasyTier 启动失败"
+        "$ET_HOME/etctl" start core || warn "EasyTier 启动失败"
     fi
 
     {
         echo
         echo "EasyTier 中继"
         echo "  中继端口: ${ET_PORT} (TCP+UDP)"
-        echo "  管理页: http://${PUBLIC_IP:-<公网IP>}:${ETMGR_PORT}/"
-        echo "  账号: admin"
-        echo "  密码: ${ET_PASS}"
-        echo "  客户端接入: etctl args，或管理页「接入模板」"
+        echo "  管理入口: ams 面板 → EasyTier 页（etmgr 不再单独开端口）"
+        echo "  客户端接入: etctl args，或面板 EasyTier 页「接入模板」"
     } >>/root/ams-panel.txt
 }

@@ -435,19 +435,23 @@ def client_templates():
     d = conf.get("public_domain")
     ipaddr = conf.get("public_ip")
     port = conf["node"].get("port", 30168)
+    net = conf["node"].get("network_name") or "default"
+    sec = conf["node"].get("network_secret") or ""
     out = []
+    seen = set()
     for host in [d, ipaddr]:
-        if not host:
+        if not host or host in seen:
             continue
+        seen.add(host)
         out.append({
             "label": "直连中继 · %s" % host,
-            "cmd": "easytier-core -d --network-name default --network-secret \"\" "
-                   "--peers tcp://%s:%d" % (host, port),
+            "cmd": "easytier-core -d --network-name %s --network-secret \"%s\" "
+                   "--peers tcp://%s:%d" % (net, sec, host, port),
         })
         out.append({
             "label": "直连中继（UDP）· %s" % host,
-            "cmd": "easytier-core -d --network-name default --network-secret \"\" "
-                   "--peers udp://%s:%d" % (host, port),
+            "cmd": "easytier-core -d --network-name %s --network-secret \"%s\" "
+                   "--peers udp://%s:%d" % (net, sec, host, port),
         })
     return out
 

@@ -582,12 +582,23 @@ log "安装到 $PREFIX"
 install -d -m 0755 "$PREFIX" "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/panel" "$PREFIX/systemd" "$PREFIX/vendor/argosbx"
 install -m 0755 "$SRC/bin/ams" "$PREFIX/bin/ams"
 install -m 0644 "$SRC/lib/protocols.tsv" "$PREFIX/lib/protocols.tsv"
+install -m 0644 "$SRC/lib/easytier-install.sh" "$PREFIX/lib/easytier-install.sh"
 install -m 0644 "$SRC/panel/panel.py" "$PREFIX/panel/panel.py"
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"
 install -m 0644 "$SRC/VERSION" "$PREFIX/VERSION"
 install -m 0644 "$SRC/vendor/argosbx/argosbx.sh" "$PREFIX/vendor/argosbx/argosbx.sh"
 install -m 0644 "$SRC/vendor/argosbx/LICENSE" "$PREFIX/vendor/argosbx/LICENSE"
 ln -sfn "$PREFIX/bin/ams" /usr/local/bin/ams
+
+# EasyTier 管理组件常驻安装（面板里的 EasyTier 页签靠它工作；
+# 真正的 easytier-core 二进制仍按需安装：面板按钮或 ams easytier-install）
+install -d -m 0755 "$PREFIX/extras/easytier" "$PREFIX/easytier"
+for f in etctl run-core.sh start.sh stop.sh status.sh; do
+    install -m 0755 "$SRC/extras/easytier/$f" "$PREFIX/extras/easytier/$f"
+    install -m 0755 "$SRC/extras/easytier/$f" "$PREFIX/easytier/$f"
+done
+install -m 0644 "$SRC/extras/easytier/etmgr.py" "$PREFIX/extras/easytier/etmgr.py"
+install -m 0644 "$SRC/extras/easytier/etmgr.py" "$PREFIX/easytier/etmgr.py"
 
 # ---------- EasyTier 中继（可选） ----------
 (( EASYTIER )) && install_easytier
@@ -651,6 +662,8 @@ AMS_HOME=${AGS_HOME:-${HOME}/agsbx}
 AMS_CONF=${CONF_FILE:-/etc/ams/nodes.env}
 AMS_BIN=$PREFIX/bin/ams
 AMS_PUBLIC_HOST=$PUBLIC_IP
+ET_HOME=$PREFIX/easytier
+ET_ENV=$CONF_DIR/easytier.env
 EOF
     chmod 600 "$PANEL_ENV"
 

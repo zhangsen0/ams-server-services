@@ -82,10 +82,10 @@ SERVICES = [
 ]
 
 # EasyTier 中继是可选组件，装了才出现在服务/日志页
+# 管理页已内置于面板，etmgr 不再单独跑服务
 if os.path.isfile(os.path.join(ET_HOME, "etmgr.py")):
     SERVICES += [
         {"name": "et", "label": "EasyTier 中继", "unit": "et", "match": "easytier/bin/easytier-core"},
-        {"name": "etmgr", "label": "etmgr 管理页", "unit": "etmgr", "match": "easytier/etmgr.py"},
     ]
 
 PROTOCOLS = []
@@ -115,6 +115,318 @@ JOB = {"proc": None, "started": 0, "log": "/var/log/ams/apply.log", "dry_done": 
 JOB_LOCK = threading.Lock()
 FAILS = {}
 FAILS_LOCK = threading.Lock()
+
+# ---- EasyTier 中继（复用 vendored etmgr.py 的采集/配置逻辑）
+ET_ENV_FILE = cfg("ET_ENV", "/etc/ams/easytier.env")
+ET_INSTALL_LIB = os.path.join(PREFIX, "lib", "easytier-install.sh")
+RELAY_JOB = {"proc": None, "started": 0, "log": "/var/log/ams/easytier-install.log", "code": None}
+_RELAY = {"mod": None, "err": ""}
+_RELAY_LOCK = threading.Lock()
+
+
+def et_cfg(key, default=""):
+    """EasyTier 参数：进程环境 > /etc/ams/easytier.env > 默认值。"""
+    if key in os.environ and os.environ[key] != "":
+        return os.environ[key]
+    val = load_env(ET_ENV_FILE).get(key, "")
+    return val or default
+
+
+def relay_installed():
+    return os.path.isfile(os.path.join(ET_HOME, "bin", "easytier-core"))
+
+
+def relay_module():
+    """按需加载 $ET_HOME/etmgr.py；未安装时返回 None 并记录原因。"""
+    with _RELAY_LOCK:
+        if _RELAY["mod"] is not None:
+            return _RELAY["mod"]
+        if _RELAY["err"]:
+            return None
+        path = os.path.join(ET_HOME, "etmgr.py")
+        if not os.path.isfile(path):
+            _RELAY["err"] = "EasyTier 组件未安装（缺少 etmgr.py）"
+            return None
+        os.environ.setdefault("ET_HOME", ET_HOME)
+        os.environ["AMS_PANEL_PORT"] = str(PORT)
+        for key in ("ET_PORT", "ETMGR_PORT", "ET_RPC_PORT", "PUBLIC_HOST", "PUBLIC_IP"):
+            val = et_cfg(key, "")
+            if val:
+                os.environ.setdefault(key, val)
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("ams_etmgr", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception as exc:  # noqa: BLE001
+            _RELAY["err"] = "加载 etmgr.py 失败：%s" % exc
+            return None
+        _RELAY["mod"] = mod
+        return mod
+
+
+def relay_reset_module():
+    """安装/升级后重新加载模块。"""
+    with _RELAY_LOCK:
+        _RELAY["mod"] = None
+        _RELAY["err"] = ""
+
+
+def relay_status():
+    mod = relay_module()
+    data = {
+        "installed": relay_installed(),
+        "component": mod is not None,
+        "et_home": ET_HOME,
+        "et_port": int(et_cfg("ET_PORT", "30168") or 30168),
+        "etmgr_port": int(et_cfg("ETMGR_PORT", "30291") or 30291),
+    }
+    if mod is None:
+        data.update({"core_up": False, "error": _RELAY["err"]})
+        return data
+    if not data["installed"]:
+        data.update({"core_up": False, "error": "未检测到 easytier-core，点击安装"})
+        return data
+    try:
+        ov = mod.collect_overview()
+    except Exception as exc:  # noqa: BLE001
+        data.update({"core_up": False, "error": str(exc)})
+        return data
+    data["core_up"] = bool(ov.get("core_up"))
+    data["overview"] = ov
+    return data
+
+
+def relay_detail():
+    mod = relay_module()
+    empty = {"peers": [], "routes": [], "stats": {"networks": [], "total": {}}, "conns": [], "processes": []}
+    if mod is None:
+        return empty
+
+    def safe(fn, default):
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            return default
+
+    def procs():
+        rows = []
+        for label, marker in (("ams 管理面板", "/panel/panel.py"),
+                              ("中继 core", mod.CORE)):
+            pid, cmd = mod.find_pid(marker)
+            inf = mod.proc_info(pid) or {}
+            rows.append({"name": label, "pid": pid, "up": bool(pid),
+                         "uptime": inf.get("uptime"),
+                         "rss": mod.human((inf.get("rss_kb") or 0) * 1024) if inf.get("rss_kb") else None,
+                         "cmd": cmd})
+        return rows
+
+    return {
+        "peers": safe(lambda: mod.cli("peer") or [], []),
+        "routes": safe(lambda: mod.cli("route") or [], []),
+        "stats": safe(lambda: mod.aggregate_stats(mod.cli("stats") or []), empty["stats"]),
+        "conns": safe(lambda: mod.conns_to(int(mod.load_conf()["node"].get("port", 30168))), []),
+        "processes": safe(procs, []),
+    }
+
+
+def port_listening(port, proto="tcp"):
+    """读 /proc/net 判断本机端口是否在监听（不依赖 ss/netstat）。"""
+    paths = ("/proc/net/tcp", "/proc/net/tcp6") if proto == "tcp" else ("/proc/net/udp", "/proc/net/udp6")
+    want = "0A" if proto == "tcp" else "07"
+    for path in paths:
+        try:
+            with open(path, encoding="ascii") as fh:
+                next(fh, None)
+                for line in fh:
+                    cols = line.split()
+                    if len(cols) > 3 and int(cols[1].split(":")[1], 16) == port and cols[3] == want:
+                        return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def relay_health():
+    """面板自成一套自检（不再检查 etmgr 管理服务，因为它已不单独运行）。"""
+    mod = relay_module()
+    checks = []
+
+    def add(name, ok, detail=""):
+        checks.append({"name": name, "ok": bool(ok), "detail": str(detail)})
+
+    if mod is None:
+        add("EasyTier 组件", False, _RELAY["err"] or "未安装")
+        return {"checks": checks, "pass": 0, "fail": len(checks), "total": len(checks)}
+
+    pid, _ = mod.find_pid(mod.CORE)
+    add("中继 core 进程", pid, "pid=%s" % pid if pid else "未运行")
+    try:
+        conf = mod.load_conf()
+        relay_port = int(conf["node"].get("port", 30168))
+    except Exception:  # noqa: BLE001
+        relay_port = int(et_cfg("ET_PORT", "30168") or 30168)
+    add("tcp/%d 监听" % relay_port, port_listening(relay_port, "tcp"),
+        "正常" if port_listening(relay_port, "tcp") else "未监听")
+    add("udp/%d 监听" % relay_port, port_listening(relay_port, "udp"),
+        "正常" if port_listening(relay_port, "udp") else "未监听")
+    try:
+        node = mod.cli("node")
+        add("easytier-cli RPC", bool(node.get("peer_id")), "peer_id=%s" % node.get("peer_id"))
+    except Exception as exc:  # noqa: BLE001
+        add("easytier-cli RPC", False, exc)
+    apid, _ = mod.find_pid("/panel/panel.py")
+    add("ams 管理面板进程", apid, "pid=%s" % apid if apid else "未运行")
+    bad = [ln for ln in mod.tail("core.log", 300) if "panic" in ln.lower()]
+    add("core 日志无 panic", not bad, bad[-1][:120] if bad else "正常")
+    ok = sum(1 for c in checks if c["ok"])
+    return {"checks": checks, "pass": ok, "fail": len(checks) - ok, "total": len(checks)}
+
+
+def relay_conf_payload():
+    mod = relay_module()
+    if mod is None:
+        return {"error": _RELAY["err"], "config": {}, "args": [], "templates": {}}
+    conf = mod.load_conf()
+    out = {"config": conf, "args": mod.gen_args(conf["node"]), "templates": {}}
+    try:
+        out["templates"] = mod.client_templates()
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+ALLOWED_NODE_KEYS = {
+    "hostname", "machine_id", "port", "listen_tcp", "listen_udp", "network_name",
+    "network_secret", "relay_network_whitelist", "rpc_portal", "extra_args",
+}
+
+
+def relay_save(body):
+    mod = relay_module()
+    if mod is None:
+        raise ValueError(_RELAY["err"] or "EasyTier 未安装")
+    if not isinstance(body, dict):
+        raise ValueError("请求格式错误")
+    conf = mod.load_conf()
+    node = body.get("node") or {}
+    if not isinstance(node, dict):
+        raise ValueError("node 必须是对象")
+    for key, val in node.items():
+        if key not in ALLOWED_NODE_KEYS:
+            continue
+        if key == "port":
+            val = int(str(val).strip() or 0)
+            if not 1 <= val <= 65535:
+                raise ValueError("中继端口无效")
+        elif key in ("listen_tcp", "listen_udp"):
+            val = bool(val)
+        elif key == "extra_args":
+            if not isinstance(val, list) or len(val) > 32:
+                raise ValueError("extra_args 必须是数组（最多 32 项）")
+            val = [str(x)[:200] for x in val]
+        else:
+            val = str(val)[:200]
+        conf["node"][key] = val
+    if "listen_port" in body:
+        port = int(str(body["listen_port"]).strip() or 0)
+        if not 1 <= port <= 65535:
+            raise ValueError("管理页端口无效")
+        conf["listen_port"] = port
+    for key in ("public_domain", "public_ip"):
+        if key in body:
+            val = str(body[key]).strip()[:253]
+            if val and key == "public_domain" and not re.match(r"^[A-Za-z0-9.-]+$", val):
+                raise ValueError("对外域名格式不正确")
+            conf[key] = val
+    auth = body.get("auth") or {}
+    if isinstance(auth, dict):
+        if auth.get("username"):
+            conf["auth"]["username"] = str(auth["username"])[:64]
+        if auth.get("password"):
+            conf["auth"]["password_sha256"] = mod.pw_hash(str(auth["password"]))
+            conf.pop("password", None)
+    mod.save_conf(conf)
+    mod.write_args(conf["node"])
+    return {"ok": True, "args": mod.gen_args(conf["node"]), "note": "已保存，重启核心后生效"}
+
+
+def relay_action(do):
+    mod = relay_module()
+    if mod is None:
+        raise ValueError(_RELAY["err"] or "EasyTier 未安装")
+    pid, _ = mod.find_pid(mod.CORE)
+    if do == "stop":
+        if pid:
+            os.kill(pid, 15)
+        return {"ok": True, "msg": "已发送停止信号", "core_up": False}
+    if do == "start":
+        if pid:
+            return {"ok": True, "msg": "已在运行", "core_up": True}
+        subprocess.Popen(["bash", os.path.join(ET_HOME, "start.sh")],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        return {"ok": bool(mod.find_pid(mod.CORE)[0]), "msg": "已触发启动"}
+    if do == "restart":
+        if pid:
+            os.kill(pid, 15)
+            for _ in range(60):
+                time.sleep(0.25)
+                if not mod.find_pid(mod.CORE)[0]:
+                    break
+            p2, _ = mod.find_pid(mod.CORE)
+            if p2:
+                os.kill(p2, 9)
+                time.sleep(1)
+        subprocess.Popen(["bash", os.path.join(ET_HOME, "start.sh")],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        np, _ = mod.find_pid(mod.CORE)
+        return {"ok": bool(np), "msg": "已重启", "pid": np}
+    raise ValueError("未知操作")
+
+
+def relay_job_state():
+    proc = RELAY_JOB["proc"]
+    running = proc is not None and proc.poll() is None
+    code = None
+    if proc is not None and not running:
+        code = proc.returncode
+    return {"running": running, "exit": code, "started": RELAY_JOB["started"],
+            "log": tail(RELAY_JOB["log"], 200)}
+
+
+def start_relay_install(et_port=0, etmgr_port=0):
+    with JOB_LOCK:
+        proc = RELAY_JOB["proc"]
+        if proc is not None and proc.poll() is None:
+            raise RuntimeError("已有 EasyTier 安装任务在运行")
+        if not os.path.isfile(ET_INSTALL_LIB):
+            raise RuntimeError("缺少安装脚本：%s（请重新运行 install.sh）" % ET_INSTALL_LIB)
+        cmd = [AMS_BIN, "easytier-install"]
+        if et_port:
+            cmd += ["--et-port", str(et_port)]
+        if etmgr_port:
+            cmd += ["--etmgr-port", str(etmgr_port)]
+        os.makedirs(os.path.dirname(RELAY_JOB["log"]), exist_ok=True)
+        with open(RELAY_JOB["log"], "wb") as fh:
+            fh.write(("$ " + " ".join(cmd) + "\n\n").encode())
+        RELAY_JOB["started"] = int(time.time())
+        RELAY_JOB["code"] = None
+        if DRY_RUN:
+            with open(RELAY_JOB["log"], "ab") as fh:
+                fh.write(b"[dry-run] command not executed\n")
+            RELAY_JOB["proc"] = None
+            RELAY_JOB["code"] = 0
+            return
+        logf = open(RELAY_JOB["log"], "ab")
+        try:
+            RELAY_JOB["proc"] = subprocess.Popen(
+                cmd, stdout=logf, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, start_new_session=True,
+            )
+        finally:
+            logf.close()
 
 
 # ---------------------------------------------------------------- utils
@@ -207,6 +519,8 @@ def service_state(svc):
             state = "running"
     elif state == "active":
         state = "active"
+    elif not HAS_SYSTEMD:
+        state = "inactive"
     return {"name": svc["name"], "label": svc["label"], "state": state, "pid": pid, "rss_kb": rss}
 
 
@@ -338,6 +652,24 @@ def job_state():
         }
 
 
+SECRET_ARGS = {"--argo-token", "--panel-pass", "--etmgr-pass"}
+
+
+def mask_cmd(cmd):
+    """日志里隐去敏感参数值，避免 token 明文落盘。"""
+    out = []
+    hide = False
+    for item in cmd:
+        if hide:
+            out.append("****")
+            hide = False
+            continue
+        out.append(item)
+        if item in SECRET_ARGS:
+            hide = True
+    return " ".join(out)
+
+
 def start_apply(payload):
     protocols = payload.get("protocols") or []
     if not isinstance(protocols, list) or not protocols:
@@ -409,7 +741,7 @@ def start_apply(payload):
             raise RuntimeError(f"找不到可执行的 ams：{AMS_BIN}")
         os.makedirs(os.path.dirname(JOB["log"]), exist_ok=True)
         with open(JOB["log"], "wb") as fh:
-            fh.write(("$ " + " ".join(cmd) + "\n\n").encode())
+            fh.write(("$ " + mask_cmd(cmd) + "\n\n").encode())
         JOB["started"] = int(time.time())
         JOB["dry_done"] = False
         JOB["code"] = None
@@ -583,6 +915,33 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/settings":
                 if self.require_auth():
                     self.send_json(200, self.settings_payload())
+            elif path == "/api/relay":
+                if self.require_auth():
+                    self.send_json(200, relay_status())
+            elif path == "/api/relay/detail":
+                if self.require_auth():
+                    self.send_json(200, relay_detail())
+            elif path == "/api/relay/config":
+                if self.require_auth():
+                    self.send_json(200, relay_conf_payload())
+            elif path == "/api/relay/health":
+                if self.require_auth():
+                    self.send_json(200, relay_health())
+            elif path == "/api/relay/logs":
+                if self.require_auth():
+                    mod = relay_module()
+                    qs = parse_qs(parsed.query)
+                    src = (qs.get("src") or ["core"])[0]
+                    try:
+                        lines = max(20, min(1000, int((qs.get("lines") or ["200"])[0])))
+                    except ValueError:
+                        lines = 200
+                    name = {"core": "core.log", "etmgr": "etmgr.log"}.get(src, "core.log")
+                    text = mod.tail(name, lines) if mod is not None else ""
+                    self.send_json(200, {"src": src, "text": text})
+            elif path == "/api/relay/job":
+                if self.require_auth():
+                    self.send_json(200, relay_job_state())
             else:
                 self.send_text(404, "not found")
         except BrokenPipeError:
@@ -640,6 +999,37 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.save_password(new)
                 self.send_json(200, {"ok": True, "message": "密码已保存，下次登录生效"})
+            elif path == "/api/relay/action":
+                body = self.body_json()
+                do = str(body.get("do", ""))
+                if do == "install":
+                    try:
+                        et_port = int(str(body.get("et_port") or 0).strip() or 0)
+                        etmgr_port = int(str(body.get("etmgr_port") or 0).strip() or 0)
+                    except ValueError:
+                        self.send_json(400, {"error": "端口必须是数字"})
+                        return
+                    for p in (et_port, etmgr_port):
+                        if p and not 1 <= p <= 65535:
+                            self.send_json(400, {"error": "端口超出范围"})
+                            return
+                    try:
+                        start_relay_install(et_port, etmgr_port)
+                    except RuntimeError as exc:
+                        self.send_json(409, {"error": str(exc)})
+                        return
+                    relay_reset_module()
+                    self.send_json(200, {"ok": True, "job": relay_job_state()})
+                else:
+                    try:
+                        self.send_json(200, relay_action(do))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+            elif path == "/api/relay/config":
+                try:
+                    self.send_json(200, relay_save(self.body_json()))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
             else:
                 self.send_text(404, "not found")
         except (BrokenPipeError, ConnectionResetError):
@@ -749,6 +1139,12 @@ class Handler(BaseHTTPRequestHandler):
             "bin": AMS_BIN,
             "dry_run": DRY_RUN,
             "version": VERSION,
+        }
+        nodes_env = load_env(AMS_CONF)
+        data["argo"] = {
+            "protocol": nodes_env.get("AMS_ARGO", ""),
+            "domain": nodes_env.get("AMS_ARGO_DOMAIN", ""),
+            "has_token": bool(nodes_env.get("AMS_ARGO_TOKEN", "")),
         }
         et_env = load_env(cfg("AMS_ET_ENV", "/etc/ams/easytier.env"))
         if os.path.isfile(os.path.join(ET_HOME, "etmgr.py")):
@@ -950,6 +1346,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
 <nav>
   <a href="#" data-tab="overview" class="on">概览</a>
   <a href="#" data-tab="services">服务</a>
+  <a href="#" data-tab="relay">EasyTier</a>
   <a href="#" data-tab="nodes">节点</a>
   <a href="#" data-tab="logs">日志</a>
   <a href="#" data-tab="deploy">部署</a>
@@ -973,6 +1370,92 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <h2>服务管理</h2>
   <p class="small muted">启停由 systemd 接管；Xray / Sing-box 已加 32MiB GOMEMLIMIT 与 56M 内存上限。</p>
   <table><thead><tr><th>服务</th><th>状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody id="svcRows"></tbody></table>
+</section>
+
+<section id="tab-relay">
+  <h2>EasyTier 中继</h2>
+  <div id="relayGate" class="card" style="display:none">
+    <h3>未安装</h3>
+    <p class="small muted" id="relayGateMsg">-</p>
+    <div class="row" style="margin-top:10px">
+      <div class="field"><label>中继端口（TCP+UDP）</label><input id="etInstallPort" type="number" value="30168" min="1" max="65535"></div>
+      <button class="primary" id="etInstallBtn">安装 EasyTier</button>
+    </div>
+    <pre id="etInstallLog" style="display:none;margin-top:12px">-</pre>
+  </div>
+
+  <div id="relayMain" style="display:none">
+    <div class="grid">
+      <div class="card"><h3>核心状态</h3><div class="big" id="etState">-</div><div class="small" id="etPid">-</div></div>
+      <div class="card"><h3>虚拟 IP / NAT</h3><div class="big" id="etIp">-</div><div class="small" id="etNat">-</div></div>
+      <div class="card"><h3>对端 / 连接</h3><div class="big" id="etPeers">-</div><div class="small" id="etConns">-</div></div>
+      <div class="card"><h3>流量（收 / 发）</h3><div class="big" id="etRx">-</div><div class="small" id="etTx">-</div></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary mini" id="etStart">启动</button>
+      <button class="mini" id="etRestart">重启</button>
+      <button class="danger mini" id="etStop">停止</button>
+      <button class="mini" id="etRefresh">刷新</button>
+      <span class="spacer"></span><span class="small muted" id="etMeta"></span>
+    </div>
+
+    <h3 class="sec">对端</h3>
+    <table><thead><tr><th>主机</th><th>虚拟 IP</th><th>延迟</th><th>丢包</th><th>收</th><th>发</th><th>NAT</th><th>版本</th></tr></thead><tbody id="etPeerRows"></tbody></table>
+
+    <h3 class="sec">路由</h3>
+    <table><thead><tr><th>虚拟 IP</th><th>主机</th><th>代理网段</th><th>下一跳</th><th>跳数</th><th>延迟</th></tr></thead><tbody id="etRouteRows"></tbody></table>
+
+    <h3 class="sec">网络流量</h3>
+    <table><thead><tr><th>网络</th><th>接收</th><th>发送</th><th>转发</th><th>自身收</th><th>自身发</th></tr></thead><tbody id="etNetRows"></tbody></table>
+
+    <h3 class="sec">监听端口（/proc 实测）</h3>
+    <div class="row" id="etPortTags"><span class="small muted">-</span></div>
+
+    <h3 class="sec">当前连接</h3>
+    <table><thead><tr><th>远端</th><th>状态</th><th>本地</th></tr></thead><tbody id="etConnRows"></tbody></table>
+
+    <h3 class="sec">接入模板</h3>
+    <p class="small muted">在客户端机器上执行即可接入本中继（需先在参数里填对外域名或公网 IP）。</p>
+    <div id="etTemplates"><span class="small muted">-</span></div>
+
+    <h3 class="sec">自检</h3>
+    <div class="row"><button class="mini" id="etHealthBtn">运行自检</button><span class="small muted" id="etHealthMeta"></span></div>
+    <table><thead><tr><th>检查项</th><th>结果</th><th>详情</th></tr></thead><tbody id="etHealthRows"><tr><td colspan="3" class="muted">点「运行自检」</td></tr></tbody></table>
+
+    <h3 class="sec">进程</h3>
+    <table><thead><tr><th>进程</th><th>状态</th><th>PID</th><th>内存</th><th>已运行</th></tr></thead><tbody id="etProcRows"></tbody></table>
+
+    <h3 class="sec">中继参数</h3>
+    <div class="grid">
+      <div class="field"><label>主机名</label><input id="etHost"></div>
+      <div class="field"><label>网络名称</label><input id="etNetName"></div>
+      <div class="field"><label>网络密钥</label><input id="etNetSecret" type="password" autocomplete="new-password" placeholder="留空不修改"></div>
+      <div class="field"><label>转发白名单</label><input id="etWhitelist" placeholder="* 或 net1,net2"></div>
+      <div class="field"><label>中继端口（TCP+UDP）</label><input id="etPort" type="number" min="1" max="65535"></div>
+      <div class="field"><label>RPC 端口</label><input id="etRpc" placeholder="127.0.0.1:15888"></div>
+      <div class="field"><label>对外域名（接入模板用）</label><input id="etPublicDomain" placeholder="例如 relay.example.com"></div>
+      <div class="field"><label>对外 IP（接入模板用）</label><input id="etPublicIp" placeholder="可留空"></div>
+      <div class="field"><label>额外参数（空格分隔）</label><input id="etExtra" placeholder="可选"></div>
+    </div>
+    <div class="row">
+      <label class="small muted"><input type="checkbox" id="etTcp" style="width:14px;height:14px;vertical-align:-2px"> 监听 TCP</label>
+      <label class="small muted"><input type="checkbox" id="etUdp" style="width:14px;height:14px;vertical-align:-2px"> 监听 UDP</label>
+      <button class="primary" id="etSave">保存参数</button>
+      <span class="small muted">保存后需重启核心生效</span>
+    </div>
+
+    <h3 class="sec">启动参数</h3>
+    <pre id="etArgs">-</pre>
+
+    <h3 class="sec">日志</h3>
+    <div class="row">
+      <select id="etLogSrc"><option value="core">core.log</option><option value="etmgr">etmgr.log</option></select>
+      <select id="etLogLines"><option>60</option><option selected>200</option><option>500</option></select>
+      <button class="mini" id="etLoadLog">刷新</button>
+      <span class="small muted" id="etLogMeta"></span>
+    </div>
+    <pre id="etLog">-</pre>
+  </div>
 </section>
 
 <section id="tab-nodes">
@@ -1009,6 +1492,14 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <div class="field"><label>节点名称前缀</label><input id="nameInput" placeholder="可选"></div>
     <div class="field"><label>Argo 隧道</label>
       <select id="argoSelect"><option value="">关闭</option><option value="vmpt">Vmess-ws</option><option value="vwpt">Vless-ws-enc</option><option value="vxpt">Vless-xhttp-enc</option></select>
+    </div>
+    <div class="field" id="argoDomainBox" style="display:none"><label>固定隧道域名</label>
+      <input id="argoDomain" placeholder="例如 argo.example.com">
+      <span class="small muted">留空 = 临时 trycloudflare 域名</span>
+    </div>
+    <div class="field" id="argoTokenBox" style="display:none"><label>隧道 Token</label>
+      <input id="argoToken" type="password" autocomplete="new-password" placeholder="留空沿用已保存的 Token">
+      <span class="small muted">固定域名必须同时有域名和 Token；Token 在 Cloudflare Zero Trust → Networks → Tunnels 里取</span>
     </div>
     <div class="field"><label>WARP 出站</label>
       <select id="warpSelect"><option value="">关闭</option><option value="sx">sx（双内核）</option><option value="s">仅 Sing-box</option><option value="x">仅 Xray</option></select>
@@ -1059,8 +1550,9 @@ function setTab(name){
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
   if(name==="logs")loadLogs();
   if(name==="nodes")loadNodes();
-  if(name==="deploy")renderProtos();
+  if(name==="deploy"){renderProtos();toggleArgoFields();loadArgoDefaults();}
   if(name==="settings")loadSettings();
+  if(name==="relay")loadRelay();
 }
 document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();setTab(a.dataset.tab);});
 
@@ -1132,6 +1624,20 @@ function renderProtos(){
     return `<label class="proto"><input type="checkbox" data-key="${esc(p.key)}" ${checked}><span class="name">${esc(p.label)}<br><span class="muted small">${esc(p.key)} · ${esc(p.engine)}</span></span><input type="number" min="1" max="65535" data-port="${esc(p.key)}" value="${esc(p.port||p.default_port)}"></label>`;
   }).join("");
 }
+function toggleArgoFields(){
+  const on=$("#argoSelect").value!=="";
+  $("#argoDomainBox").style.display=on?"flex":"none";
+  $("#argoTokenBox").style.display=on?"flex":"none";
+}
+$("#argoSelect").onchange=toggleArgoFields;
+async function loadArgoDefaults(){
+  try{
+    const d=await api("/api/settings");
+    const a=d.argo||{};
+    if(a.domain&&!$("#argoDomain").value)$("#argoDomain").value=a.domain;
+    if(a.has_token&&!$("#argoToken").value)$("#argoToken").placeholder="已保存，留空沿用";
+  }catch(e){}
+}
 async function startJobPoll(){
   if(jobTimer)return;
   const tick=async()=>{
@@ -1151,6 +1657,10 @@ $("#applyBtn").onclick=async()=>{
   if(!protocols.length){toast("至少选择一个节点");return;}
   for(const k of protocols){const v=document.querySelector(`#protoBox input[data-port="${k}"]`).value;ports[k]=v;}
   const body={protocols,ports,uuid:$("#uuidInput").value.trim(),name:$("#nameInput").value.trim(),argo:$("#argoSelect").value,warp:$("#warpSelect").value};
+  if(body.argo){
+    body.argo_domain=$("#argoDomain").value.trim();
+    body.argo_token=$("#argoToken").value.trim();
+  }
   if(!confirm("开始部署？现有节点会短暂中断。"))return;
   $("#applyBtn").disabled=true;
   try{await api("/api/apply",{method:"POST",body});$("#applyLog").textContent="任务已提交…";startJobPoll();}
@@ -1159,6 +1669,122 @@ $("#applyBtn").onclick=async()=>{
 async function loadSettings(){
   try{const d=await api("/api/settings");$("#settingsBox").textContent=JSON.stringify(d,null,2);}catch(e){$("#settingsBox").textContent="读取失败："+e.message;}
 }
+// ---------------- EasyTier 中继 ----------------
+let relayTimer=null, relayCfgLoaded=false, relayJobTimer=null;
+async function loadRelay(){
+  let d;
+  try{d=await api("/api/relay");}catch(e){toast("EasyTier 状态读取失败："+e.message);return;}
+  const gate=$("#relayGate"), main=$("#relayMain");
+  if(!d.component||!d.installed){
+    gate.style.display="block";main.style.display="none";
+    $("#relayGateMsg").textContent=d.error||(d.component?"未检测到 easytier-core 二进制":"缺少 etmgr 组件，请先重新运行 install.sh");
+    return;
+  }
+  gate.style.display="none";main.style.display="block";
+  const ov=d.overview||{};
+  $("#etState").innerHTML=d.core_up?'<span class="dot ok"></span>运行中':'<span class="dot bad"></span>已停止';
+  $("#etPid").textContent=d.core_up?("PID "+(ov.core_pid||"-")+" · "+(ov.rss||"-")+" · 线程 "+(ov.threads||"-")+" · 已运行 "+fmtDur(ov.uptime||0)):"核心未运行";
+  $("#etIp").textContent=ov.public_ipv4||ov.hostname||"-";
+  const nat=(ov.stun_type&&ov.stun_type!=="None")?ov.stun_type:"-";
+  $("#etNat").textContent=(ov.hostname||"-")+" · NAT "+nat+" · 版本 "+(ov.version||"-");
+  $("#etPeers").textContent=(ov.peer_count==null?"-":ov.peer_count);
+  $("#etConns").textContent=(ov.conn_count==null?"-":ov.conn_count)+" 条已建立连接";
+  const tr=ov.traffic||{};
+  $("#etRx").textContent=tr.rx||"0 B";$("#etTx").textContent="发送 "+(tr.tx||"0 B")+(tr.forwarded?" · 转发 "+tr.forwarded:"");
+  $("#etMeta").textContent="中继端口 "+d.et_port+" · 管理页已内置于面板 · 更新于 "+new Date().toLocaleTimeString();
+  $("#etPortTags").innerHTML=(ov.ports||[]).map(p=>`<span class="pill ${p.up?"ok":"bad"}">${esc(p.port)} ${p.up?"LISTEN":"DOWN"}</span>`).join("")||`<span class="small muted">-</span>`;
+  if(!relayCfgLoaded){relayCfgLoaded=true;loadRelayConfig();}
+  loadRelayDetail();
+  clearTimeout(relayTimer);
+  relayTimer=setTimeout(()=>{if(document.visibilityState==="visible"&&$("#tab-relay").classList.contains("on"))loadRelay();},5000);
+}
+async function loadRelayDetail(){
+  let d;try{d=await api("/api/relay/detail");}catch(e){return;}
+  const peerCols=[r=>r.hostname||r.ipv4,r=>r.ipv4,r=>r.lat_ms==null?"-":r.lat_ms+" ms",r=>r.loss_rate==null?"-":r.loss_rate,r=>r.rx_bytes,r=>r.tx_bytes,r=>r.nat_type,r=>r.version];
+  $("#etPeerRows").innerHTML=(d.peers||[]).map(r=>"<tr>"+peerCols.map(f=>`<td>${esc(f(r)??"-")}</td>`).join("")+"</tr>").join("")||`<tr><td colspan="8" class="muted">当前没有对端</td></tr>`;
+  const routeCols=[r=>r.ipv4,r=>r.hostname,r=>r.proxy_cidrs,r=>r.next_hop_hostname,r=>r.path_len,r=>r.path_latency];
+  $("#etRouteRows").innerHTML=(d.routes||[]).map(r=>"<tr>"+routeCols.map(f=>`<td>${esc(f(r)??"-")}</td>`).join("")+"</tr>").join("")||`<tr><td colspan="6" class="muted">没有路由</td></tr>`;
+  const nets=(d.stats&&d.stats.networks)||[];
+  $("#etNetRows").innerHTML=nets.map(r=>`<tr><td>${esc(r.network)}</td><td>${esc(r.rx)}</td><td>${esc(r.tx)}</td><td>${esc(r.forwarded)}</td><td>${esc(r.self_rx)}</td><td>${esc(r.self_tx)}</td></tr>`).join("")||`<tr><td colspan="6" class="muted">暂无统计</td></tr>`;
+  $("#etConnRows").innerHTML=(d.conns||[]).map(r=>`<tr><td>${esc(r.remote)}</td><td>${esc(r.state)}</td><td>${esc(r.local)}</td></tr>`).join("")||`<tr><td colspan="3" class="muted">此刻没有连到中继端口的 TCP 连接</td></tr>`;
+  $("#etProcRows").innerHTML=(d.processes||[]).map(r=>`<tr><td>${esc(r.name)}</td><td><span class="dot ${r.up?"ok":"bad"}"></span>${r.up?"运行中":"未运行"}</td><td>${esc(r.pid||"-")}</td><td>${esc(r.rss||"-")}</td><td>${esc(r.uptime?fmtDur(r.uptime):"-")}</td></tr>`).join("")||`<tr><td colspan="5" class="muted">-</td></tr>`;
+}
+async function loadRelayConfig(){
+  let d;try{d=await api("/api/relay/config");}catch(e){return;}
+  const c=d.config||{},n=c.node||{};
+  $("#etHost").value=n.hostname||"";$("#etNetName").value=n.network_name||"";
+  $("#etNetSecret").value="";$("#etWhitelist").value=n.relay_network_whitelist||"";
+  $("#etPort").value=n.port||"";$("#etRpc").value=n.rpc_portal||"";
+  $("#etPublicDomain").value=c.public_domain||"";$("#etPublicIp").value=c.public_ip||"";
+  $("#etExtra").value=(n.extra_args||[]).join(" ");
+  $("#etTcp").checked=n.listen_tcp!==false;$("#etUdp").checked=n.listen_udp!==false;
+  $("#etArgs").textContent=(d.args||[]).join(" ");
+  const tpl=d.templates||[];
+  $("#etTemplates").innerHTML=tpl.length?tpl.map(t=>`<div class="linkbox"><span class="small" style="width:190px">${esc(t.label)}</span><input readonly value="${esc(t.cmd)}"><button class="mini" data-tpl="${esc(t.cmd)}">复制</button></div>`).join(""):
+    `<span class="small muted">先填写「对外域名」或「对外 IP」并保存，才能生成接入模板。</span>`;
+  $("#etTemplates").querySelectorAll("button[data-tpl]").forEach(b=>b.onclick=()=>copy(b.dataset.tpl));
+}
+async function relayAction(doit){
+  if(doit!=="start"&&!confirm(`确定 ${doit} EasyTier 中继？组网会短暂中断。`))return;
+  try{const r=await api("/api/relay/action",{method:"POST",body:{do:doit}});toast(r.msg||"已执行");}
+  catch(e){toast("失败："+e.message);}
+  setTimeout(loadRelay,1500);
+}
+$("#etStart").onclick=()=>relayAction("start");
+$("#etRestart").onclick=()=>relayAction("restart");
+$("#etStop").onclick=()=>relayAction("stop");
+$("#etRefresh").onclick=loadRelay;
+$("#etSave").onclick=async()=>{
+  const body={node:{hostname:$("#etHost").value.trim(),network_name:$("#etNetName").value.trim(),
+      relay_network_whitelist:$("#etWhitelist").value.trim(),port:$("#etPort").value,
+      rpc_portal:$("#etRpc").value.trim(),listen_tcp:$("#etTcp").checked,listen_udp:$("#etUdp").checked,
+      extra_args:$("#etExtra").value.trim()?$("#etExtra").value.trim().split(/\s+/):[]},
+    public_domain:$("#etPublicDomain").value.trim(), public_ip:$("#etPublicIp").value.trim()};
+  if($("#etNetSecret").value)body.node.network_secret=$("#etNetSecret").value;
+  try{const r=await api("/api/relay/config",{method:"POST",body});toast(r.note||"已保存");$("#etArgs").textContent=(r.args||[]).join(" ");$("#etNetSecret").value="";loadRelayConfig();}
+  catch(e){toast("保存失败："+e.message);}
+};
+$("#etHealthBtn").onclick=async()=>{
+  $("#etHealthMeta").textContent="检查中…";
+  try{
+    const d=await api("/api/relay/health");
+    $("#etHealthRows").innerHTML=(d.checks||[]).map(c=>`<tr><td>${esc(c.name)}</td><td><span class="dot ${c.ok?"ok":"bad"}"></span>${c.ok?"通过":"失败"}</td><td class="small muted">${esc(c.detail||"")}</td></tr>`).join("")||`<tr><td colspan="3" class="muted">-</td></tr>`;
+    $("#etHealthMeta").textContent=`通过 ${d.pass} / 总计 ${d.total}`;
+  }catch(e){$("#etHealthMeta").textContent="失败："+e.message;}
+};
+$("#etInstallBtn").onclick=async()=>{
+  $("#etInstallLog").style.display="block";
+  try{
+    await api("/api/relay/action",{method:"POST",body:{do:"install",et_port:$("#etInstallPort").value}});
+    relayJobPoll();
+  }catch(e){$("#etInstallLog").textContent="提交失败："+e.message;}
+};
+async function relayJobPoll(){
+  if(relayJobTimer)return;
+  const tick=async()=>{
+    let j;try{j=await api("/api/relay/job");}catch(e){return;}
+    $("#etInstallLog").textContent=j.log||"等待输出…";
+    if(!j.running){
+      clearInterval(relayJobTimer);relayJobTimer=null;
+      $("#etInstallBtn").disabled=false;
+      toast(j.exit===0?"EasyTier 安装完成":"安装结束，退出码 "+j.exit);
+      relayCfgLoaded=false;loadRelay();
+    }
+  };
+  $("#etInstallBtn").disabled=true;
+  relayJobTimer=setInterval(tick,1500);
+  await tick();
+}
+async function loadRelayLogs(){
+  const src=$("#etLogSrc").value,lines=$("#etLogLines").value;
+  $("#etLogMeta").textContent="加载中…";
+  try{const d=await api(`/api/relay/logs?src=${encodeURIComponent(src)}&lines=${lines}`);$("#etLog").textContent=d.text||"（空）";$("#etLogMeta").textContent=new Date().toLocaleTimeString();}
+  catch(e){$("#etLog").textContent="读取失败："+e.message;$("#etLogMeta").textContent="";}
+}
+$("#etLoadLog").onclick=loadRelayLogs;
+$("#etLogSrc").onchange=loadRelayLogs;
+$("#etLogLines").onchange=loadRelayLogs;
+
 $("#savePass").onclick=async()=>{
   const old=$("#oldPass").value,neo=$("#newPass").value;
   if(neo.length<8){toast("新密码至少 8 位");return;}
