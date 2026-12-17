@@ -298,7 +298,21 @@ cmd_status() {
         if has_systemd; then
             state="$(systemctl is-active "$svc" 2>/dev/null || true)"
         else
-            state="unknown"
+            # 无 systemd：按进程判断（OpenVZ/LXC/容器）
+            local pat=""
+            case "$svc" in
+                xr)        pat="$AGS_HOME/xray" ;;
+                sb)        pat="$AGS_HOME/sing[-]box" ;;
+                argo)      pat="$AGS_HOME/cloudflared" ;;
+                ams-panel) pat="$PREFIX/panel/panel[.]py" ;;
+                et)        pat="$ET_HOME/bin/easytier[-]core" ;;
+                etmgr)     pat="etmg[r][.]py" ;;
+            esac
+            if [[ -n "$pat" ]] && pgrep -f "$pat" >/dev/null 2>&1; then
+                state="active"
+            else
+                state="inactive"
+            fi
         fi
         printf '%-10s %s\n' "$svc" "${state:-unknown}"
     done

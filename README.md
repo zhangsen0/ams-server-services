@@ -54,6 +54,17 @@ sudo bash install.sh
 
 交互模式会让你选节点（**直接回车 = 不装节点，仅面板**）、填端口、决定是否装 Argo / WARP。
 
+全自动安装（服务器上一条命令装完，无交互、自动补依赖、端口被占自动让位、启动后自检）：
+
+```bash
+bash install.sh --auto --panel-port 26220 --public-host us-lax01.altare.global
+```
+
+- 依赖全自动：缺 `curl/python3/openssl/tar/gzip` 及 `coreutils/util-linux/procps` 等命令时，按缺失项精确补对应包（apt / apk / dnf / yum），装完复验。
+- `--public-host` 只在打印地址/订阅时使用，NAT 或端口映射机器必填（否则退回探测到的出口公网 IP）。
+- 重跑幂等：默认沿用已装配置的密码与会话密钥；要重置密码用 `--force` 或 `--panel-pass 新密码`。
+- 只装依赖：`bash install.sh --deps-only`。
+
 非交互安装（推荐先 `--dry-run` 看一眼）：
 
 ```bash

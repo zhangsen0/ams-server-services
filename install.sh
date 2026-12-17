@@ -12,6 +12,8 @@
 #    bash install.sh --yes                                   # 仅面板
 #    bash install.sh --yes --protocols vlpt,hypt --panel-port 18080
 #    bash install.sh --yes --all --panel-port 18080          # 面板 + 默认 5 节点
+#    bash install.sh --auto --panel-port 26220 --public-host us-lax01.altare.global
+#        ↑ 全自动：自动装依赖、端口被占自动让位、启动后自检、失败直接给日志
 # ==================================================================
 set -Eeuo pipefail
 
@@ -42,6 +44,13 @@ usage() {
   --panel / --no-panel  是否安装管理面板（默认安装）
   --panel-port PORT     面板端口（默认 18080）
   --panel-bind ADDR     面板监听地址（默认 0.0.0.0）
+  --panel-user USER     面板账号（默认 admin）
+  --panel-pass PASS     面板密码（默认随机生成 16 位十六进制）
+  --public-host HOST    对外访问地址（NAT/端口映射机器填映射域名或公网 IP）
+  --auto                全自动：等价 --yes，端口被占自动让位 + 启动自检
+  --force               重装时重新生成密码与密钥（默认沿用已有凭据）
+  --wait SECONDS        启动后等待面板就绪的秒数（默认 20，0=不等待）
+  --deps-only           只安装依赖（curl/python3/openssl 等），不装面板与节点
   --name PREFIX         节点名称前缀
   --uuid UUID           固定 UUID（默认生成）
   --argo KEY            启用 Argo 隧道（vmpt/vwpt/vxpt）
@@ -64,25 +73,89 @@ EOF
 
 need_root() { [[ "$(id -u)" == "0" ]] || die "请用 root 执行。"; }
 
-ensure_deps() {
-    local missing=0
-    for c in curl tar openssl python3; do
-        command -v "$c" >/dev/null 2>&1 || missing=1
-    done
-    (( missing == 0 )) && return 0
+# 运行时需要的命令（缺一个就补对应包）
+DEP_CMDS="curl tar gzip openssl python3 sha256sum install nohup hostname df free setsid pkill pgrep awk sed grep find"
 
-    log "安装最小依赖（curl/openssl/python3）..."
+deps_missing() {
+    local c out=""
+    for c in $DEP_CMDS; do
+        command -v "$c" >/dev/null 2>&1 || out+="$c "
+    done
+    printf '%s' "${out% }"
+}
+
+# 命令 -> 包名（Debian/Alpine/RHEL 三套）
+pkg_for() {
+    case "$1" in
+        curl|gzip|tar|find|sed|grep|bash) echo "$1" ;;
+        sha256sum|install|nohup|df)     echo "coreutils" ;;
+        hostname)                       echo "hostname" ;;
+        free|pkill|pgrep)               echo "procps" ;;
+        setsid)                         echo "util-linux" ;;
+        awk)                            echo "gawk" ;;
+        python3)                        echo "python3" ;;
+        openssl)                        echo "openssl" ;;
+    esac
+}
+
+ensure_deps() {
+    local missing pkgs=() c p seen=" "
+    missing="$(deps_missing)"
+    [[ -z "$missing" ]] && return 0
+
+    # ca-certificates 跟 curl 一起补，避免 curl 因缺根证书失败
+    pkgs=(ca-certificates)
+    for c in $missing; do
+        p="$(pkg_for "$c")"
+        [[ -z "$p" ]] && continue
+        [[ "$seen" == *" $p "* ]] && continue
+        seen+="$p "
+        pkgs+=("$p")
+    done
+
+    log "缺少依赖：$missing"
+    log "自动安装：${pkgs[*]}"
+
     if command -v apt-get >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq
-        apt-get install -y -qq --no-install-recommends ca-certificates curl openssl tar gzip python3
+        local i ok=0
+        for i in 1 2 3; do
+            apt-get update -qq -o DPkg::Lock::Timeout=120 && { ok=1; break; }
+            warn "apt-get update 第 $i 次失败，3 秒后重试"
+            sleep 3
+        done
+        (( ok )) || warn "apt-get update 未成功，直接尝试安装（可能命中本地缓存）"
+        apt-get install -y -qq --no-install-recommends \
+            -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold "${pkgs[@]}" \
+            || { apt-get -f install -y -qq -o DPkg::Lock::Timeout=120 || true; }
     elif command -v apk >/dev/null 2>&1; then
-        apk add --no-cache bash curl ca-certificates openssl tar python3
+        # Alpine 用 busybox 提供 coreutils/procps 的子集，缺什么补什么
+        local apk_pkgs=(ca-certificates bash curl openssl tar)
+        for c in $missing; do
+            case "$c" in
+                python3) apk_pkgs+=(python3) ;;
+                setsid)  apk_pkgs+=(util-linux) ;;
+                find)    apk_pkgs+=(findutils) ;;
+                awk)     apk_pkgs+=(gawk) ;;
+                hostname) apk_pkgs+=(bind-tools) ;;
+            esac
+        done
+        apk add --no-cache "${apk_pkgs[@]}"
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y curl ca-certificates openssl tar gzip python3
+        local dnf_pkgs=(ca-certificates curl openssl tar gzip python3 util-linux procps-ng)
+        dnf install -y "${dnf_pkgs[@]}"
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y ca-certificates curl openssl tar gzip python3 util-linux procps-ng
     else
-        die "无法识别的包管理器，请先安装 curl openssl python3"
+        die "无法识别包管理器；请手动安装：$missing"
     fi
+
+    # 复验：依赖必须全部到位，否则给出可执行提示
+    missing="$(deps_missing)"
+    if [[ -n "$missing" ]]; then
+        die "依赖仍缺失：$missing（可手动执行：apt-get install -y ${pkgs[*]}）"
+    fi
+    log "依赖就绪"
 }
 
 check_arch() {
@@ -130,6 +203,47 @@ key_exists() { [[ -n "$(awk -F'\t' -v k="$1" '$1==k {print $1}' "$TABLE")" ]]; }
 
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 )); }
 
+# 端口被占时顺延找一个空闲端口（--auto 用）；找不到返回失败
+pick_free_port() {
+    local p="$1" limit="${2:-50}" used="${3:-}" i
+    for ((i = 0; i < limit; i++)); do
+        (( p > 65535 )) && p=1024
+        valid_port "$p" || return 1
+        if [[ " $used " != *" $p "* ]] && port_free "$p"; then
+            printf '%s' "$p"
+            return 0
+        fi
+        p=$((p + 1))
+    done
+    return 1
+}
+
+# 对外访问地址：--public-host 优先，其次探测公网 IP，最后退回本机名
+resolve_public_host() {
+    local h="${PUBLIC_HOST_ARG:-}" u
+    if [[ -z "$h" ]]; then
+        for u in https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip; do
+            h="$(curl -4 -fsS --max-time 5 "$u" 2>/dev/null | tr -d '[:space:]')" || h=""
+            [[ -n "$h" ]] && break
+        done
+    fi
+    [[ -z "$h" ]] && h="$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo 127.0.0.1)"
+    [[ "$h" == *:* && "$h" != \[* ]] && h="[$h]"
+    printf '%s' "$h"
+}
+
+# 等面板就绪：2xx/3xx 视为成功
+wait_panel() {
+    local port="$1" secs="${2:-20}" i code
+    (( secs > 0 )) || return 0
+    for ((i = 0; i < secs; i++)); do
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${port}/login" 2>/dev/null || true)"
+        [[ "$code" =~ ^[23] ]] && return 0
+        sleep 1
+    done
+    return 1
+}
+
 # ---------- 参数 ----------
 INTERACTIVE=0
 [[ -t 0 && "${AMS_YES:-0}" != "1" ]] && INTERACTIVE=1
@@ -139,6 +253,13 @@ declare -A PORT_MAP=()
 PANEL=1
 PANEL_PORT="${AMS_PANEL_PORT:-18080}"
 PANEL_BIND="${AMS_PANEL_BIND:-0.0.0.0}"
+PANEL_USER_ARG=""
+PANEL_PASS_ARG="${AMS_PANEL_PASS:-}"
+PUBLIC_HOST_ARG="${AMS_PUBLIC_HOST:-}"
+AUTO=0
+FORCE=0
+WAIT_SECS="${AMS_WAIT:-20}"
+DEPS_ONLY=0
 EASYTIER=0
 ET_EXPLICIT=0
 ET_PORT="${ET_PORT:-30168}"
@@ -169,6 +290,13 @@ while [[ $# -gt 0 ]]; do
         --no-panel) PANEL=0; shift ;;
         --panel-port) PANEL_PORT="${2:-}"; shift 2 ;;
         --panel-bind) PANEL_BIND="${2:-}"; shift 2 ;;
+        --panel-user) PANEL_USER_ARG="${2:-}"; shift 2 ;;
+        --panel-pass) PANEL_PASS_ARG="${2:-}"; shift 2 ;;
+        --public-host) PUBLIC_HOST_ARG="${2:-}"; shift 2 ;;
+        --auto) AUTO=1; YES=1; INTERACTIVE=0; shift ;;
+        --force) FORCE=1; shift ;;
+        --wait) WAIT_SECS="${2:-}"; shift 2 ;;
+        --deps-only) DEPS_ONLY=1; YES=1; INTERACTIVE=0; shift ;;
         --name) NAME_PREFIX="${2:-}"; shift 2 ;;
         --uuid) UUID_ARG="${2:-}"; shift 2 ;;
         --argo) ARGO_KEY="${2:-}"; shift 2 ;;
@@ -231,6 +359,10 @@ if (( DRY )); then
     done
 else
     ensure_deps
+fi
+if (( DEPS_ONLY )); then
+    log "依赖检查/安装完成（--deps-only）"
+    exit 0
 fi
 
 # ---------- 交互选择 ----------
@@ -354,9 +486,17 @@ else
     done
 fi
 
-# 占用检查（只提示，不阻断：可能是本机旧进程，apply 前会清理）
+# 占用检查：默认只提示（可能是本机旧进程，apply 前会清理）；--auto 自动让位
 for k in "${SEL_KEYS[@]}"; do
-    port_free "${FINAL_PORT[$k]}" || warn "端口 ${FINAL_PORT[$k]} 当前被占用（$k）"
+    port_free "${FINAL_PORT[$k]}" && continue
+    if (( AUTO )); then
+        np="$(pick_free_port "$((FINAL_PORT[$k] + 1))" 50 "${FINAL_PORT[*]:-}")" \
+            || die "端口 ${FINAL_PORT[$k]}（$k）被占用，且未找到可用替代端口"
+        warn "端口 ${FINAL_PORT[$k]}（$k）被占用，自动改用 $np"
+        FINAL_PORT["$k"]="$np"
+    else
+        warn "端口 ${FINAL_PORT[$k]} 当前被占用（$k）"
+    fi
 done
 
 if [[ -z "$UUID_ARG" ]]; then
@@ -384,6 +524,18 @@ fi
 # 面板端口必须与节点端口区分，且先于任何写入校验
 if (( PANEL )); then
     valid_port "$PANEL_PORT" || die "面板端口无效：$PANEL_PORT"
+    if ! port_free "$PANEL_PORT"; then
+        if [[ -f "$PANEL_ENV" ]] && grep -qx "PANEL_PORT=$PANEL_PORT" "$PANEL_ENV" 2>/dev/null; then
+            warn "面板已在 $PANEL_PORT 运行，将原地重启（沿用原有配置）"
+        elif (( AUTO )); then
+            np="$(pick_free_port "$((PANEL_PORT + 1))" 100 "${FINAL_PORT[*]:-}")" \
+                || die "面板端口 $PANEL_PORT 被占用，且未找到可用替代端口"
+            warn "面板端口 $PANEL_PORT 被占用，自动改用 $np"
+            PANEL_PORT="$np"
+        else
+            warn "面板端口 $PANEL_PORT 当前被占用"
+        fi
+    fi
     for k in "${SEL_KEYS[@]}"; do
         [[ "${FINAL_PORT[$k]}" == "$PANEL_PORT" ]] && die "面板端口与 $k 节点端口重复：$PANEL_PORT"
     done
@@ -456,24 +608,42 @@ else
 fi
 
 # ---------- 面板 ----------
+PANEL_FAIL=0
 if (( PANEL )); then
-    port_free "$PANEL_PORT" || warn "面板端口 $PANEL_PORT 当前被占用"
-    PANEL_PASS="${AMS_PANEL_PASS:-$(openssl rand -hex 8)}"
-    SALT="$(openssl rand -hex 8)"
-    PASS_HASH="sha256\$${SALT}\$$(printf '%s%s' "$SALT" "$PANEL_PASS" | sha256sum | awk '{print $1}')"
-    SESSION_SECRET="$(openssl rand -hex 32)"
-    SUB_TOKEN="$(openssl rand -hex 16)"
-    PUBLIC_IP="$(curl -4 -fsS --max-time 6 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
-    if [[ "$PUBLIC_IP" == *:* && "$PUBLIC_IP" != \[* ]]; then
-        PUBLIC_IP="[$PUBLIC_IP]"
+    # 重装默认沿用已有凭据，避免把在用的登录态和订阅链接改掉
+    PASS_HASH=""; SESSION_SECRET=""; SUB_TOKEN=""; PANEL_PASS="${PANEL_PASS_ARG}"
+    if [[ -f "$PANEL_ENV" ]] && (( FORCE == 0 )); then
+        PASS_HASH="$(awk -F= '$1=="PANEL_PASS_HASH"{sub(/^PANEL_PASS_HASH=/,"");print;exit}' "$PANEL_ENV" | tr -d "\"'")"
+        SESSION_SECRET="$(awk -F= '$1=="SESSION_SECRET"{sub(/^SESSION_SECRET=/,"");print;exit}' "$PANEL_ENV" | tr -d "\"'")"
+        SUB_TOKEN="$(awk -F= '$1=="SUB_TOKEN"{sub(/^SUB_TOKEN=/,"");print;exit}' "$PANEL_ENV" | tr -d "\"'")"
+        [[ -z "$PANEL_USER_ARG" ]] && PANEL_USER_ARG="$(awk -F= '$1=="PANEL_USER"{print $2;exit}' "$PANEL_ENV" | tr -d "\"'")"
+        if [[ -n "$PASS_HASH" ]]; then
+            log "检测到已安装配置：沿用原密码/会话密钥（重置用 --force 或 --panel-pass）"
+        fi
     fi
+
+    PANEL_USER="${PANEL_USER_ARG:-admin}"
+    if [[ -z "$PANEL_PASS" ]]; then
+        if [[ -n "$PASS_HASH" ]]; then
+            PANEL_PASS=""   # 只有哈希，无法回显明文
+        else
+            PANEL_PASS="$(openssl rand -hex 8)"
+        fi
+    fi
+    if [[ -z "$PASS_HASH" || -n "$PANEL_PASS" ]]; then
+        SALT="$(openssl rand -hex 8)"
+        PASS_HASH="sha256\$${SALT}\$$(printf '%s%s' "$SALT" "$PANEL_PASS" | sha256sum | awk '{print $1}')"
+    fi
+    [[ -n "$SESSION_SECRET" ]] || SESSION_SECRET="$(openssl rand -hex 32)"
+    [[ -n "$SUB_TOKEN" ]] || SUB_TOKEN="$(openssl rand -hex 16)"
+    PUBLIC_IP="$(resolve_public_host)"
 
     install -d -m 0700 "$CONF_DIR"
     umask 077
     cat >"$PANEL_ENV" <<EOF
 PANEL_BIND=$PANEL_BIND
 PANEL_PORT=$PANEL_PORT
-PANEL_USER=admin
+PANEL_USER=$PANEL_USER
 PANEL_PASS_HASH='$PASS_HASH'
 SESSION_SECRET=$SESSION_SECRET
 SUB_TOKEN=$SUB_TOKEN
@@ -490,25 +660,43 @@ EOF
         systemctl daemon-reload
         systemctl enable ams-panel >/dev/null 2>&1 || true
         systemctl restart ams-panel
-        sleep 1
-        systemctl is-active --quiet ams-panel || warn "面板未启动，查看：journalctl -u ams-panel -n 30"
+        wait_panel "$PANEL_PORT" "$WAIT_SECS" || {
+            PANEL_FAIL=1
+            warn "面板未就绪，查看：journalctl -u ams-panel -n 40"
+        }
     else
         log "无 systemd，使用 nohup 启动面板"
         install -d -m 0755 /var/log/ams
+        # 先停旧进程，避免端口占用/双实例
+        pkill -f "$PREFIX/panel/panel.py" 2>/dev/null || true
+        for _ in 1 2 3 4 5; do
+            pgrep -f "$PREFIX/panel/panel.py" >/dev/null 2>&1 || break
+            sleep 1
+        done
         # 面板自己读 $PANEL_ENV；不 source，避免哈希里的 $ 被 shell 展开
         ( AMS_PANEL_ENV="$PANEL_ENV" setsid nohup python3 -S "$PREFIX/panel/panel.py" >>/var/log/ams/panel.log 2>&1 & echo $! >/run/ams-panel.pid )
+        if ! wait_panel "$PANEL_PORT" "$WAIT_SECS"; then
+            PANEL_FAIL=1
+            warn "面板未就绪，最近日志："
+            tail -n 20 /var/log/ams/panel.log 2>/dev/null || true
+        fi
     fi
 
-    {
-        echo "AMS 管理面板"
-        echo "地址: http://${PUBLIC_IP}:${PANEL_PORT}/"
-        echo "账号: admin"
-        echo "密码: ${PANEL_PASS}"
-        echo "订阅: http://${PUBLIC_IP}:${PANEL_PORT}/sub/${SUB_TOKEN}/clash.yaml"
-        echo
-        echo "生成时间: $(date '+%F %T')"
-    } >/root/ams-panel.txt
-    chmod 600 /root/ams-panel.txt
+    if [[ -n "$PANEL_PASS" ]]; then
+        {
+            echo "AMS 管理面板"
+            echo "地址: http://${PUBLIC_IP}:${PANEL_PORT}/"
+            echo "账号: ${PANEL_USER}"
+            echo "密码: ${PANEL_PASS}"
+            echo "订阅: http://${PUBLIC_IP}:${PANEL_PORT}/sub/${SUB_TOKEN}/clash.yaml"
+            echo
+            echo "生成时间: $(date '+%F %T')"
+        } >/root/ams-panel.txt
+        chmod 600 /root/ams-panel.txt
+    elif [[ -f /root/ams-panel.txt ]]; then
+        log "密码未变更，凭据仍见 /root/ams-panel.txt"
+    fi
+    (( PANEL_FAIL )) && warn "面板自检未通过：http://${PUBLIC_IP}:${PANEL_PORT}/login"
 fi
 
 # ---------- 收尾 ----------
@@ -521,9 +709,14 @@ if [[ -n "$PROTOCOLS" ]]; then
 fi
 if (( PANEL )); then
     echo "管理面板：http://${PUBLIC_IP:-<公网IP>}:${PANEL_PORT}/"
-    echo "账号：admin"
-    echo "密码：${PANEL_PASS}"
-    echo "（已保存到 /root/ams-panel.txt，权限 600）"
+    echo "账号：${PANEL_USER:-admin}"
+    if [[ -n "${PANEL_PASS:-}" ]]; then
+        echo "密码：${PANEL_PASS}"
+        echo "（已保存到 /root/ams-panel.txt，权限 600）"
+    else
+        echo "密码：沿用原有密码（见 /root/ams-panel.txt）"
+    fi
+    echo "本地自检：$([[ ${PANEL_FAIL:-0} == 1 ]] && echo "失败，查看 /var/log/ams/panel.log" || echo "通过（/login 有响应）")"
     echo
 fi
 echo "常用命令：ams status | ams logs xr | ams start all | ams nodes"
