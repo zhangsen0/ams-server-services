@@ -647,10 +647,15 @@ def _svc_state(name):
 
 
 def _ports_pairs(raw):
+    """解析 AMS_PORTS：ams 用 printf %q 落盘，空格会写成反斜杠+空格，
+    所以先去掉转义反斜杠，再按空白拆成 key=port。"""
     out = []
-    for item in (raw or "").split():
-        if "=" in item:
-            key, port = item.split("=", 1)
+    for item in (raw or "").replace("\\", " ").split():
+        if "=" not in item:
+            continue
+        key, port = item.split("=", 1)
+        key, port = key.strip(), port.strip()
+        if key and port.isdigit():
             out.append({"key": key, "port": port})
     return out
 
