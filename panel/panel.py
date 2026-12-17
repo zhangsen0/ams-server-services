@@ -10,6 +10,7 @@ import base64
 import hashlib
 import html
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -431,6 +432,95 @@ def run(cmd, timeout=6, cwd=None):
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+
+# ---------------------------------------------------------------- 本机 IP
+PUBLIC_IP_URLS = (
+    "https://api.cloudflare.com/cdn-cgi/trace",
+    "https://api.ipify.org",
+    "https://ifconfig.me/ip",
+)
+_PUBLIC_IP = {"value": "", "at": 0.0, "busy": False, "err": ""}
+_PUBLIC_IP_LOCK = threading.Lock()
+
+
+def _valid_ip(text):
+    try:
+        ipaddress.ip_address((text or "").strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _probe_public_ip():
+    """按顺序问三个公开服务取出口 IP；全部失败返回空串。"""
+    for url in PUBLIC_IP_URLS:
+        res = run(["curl", "-fsS", "-m", "5", url], timeout=8)
+        txt = (res.stdout or "").strip()
+        if res.returncode != 0 or not txt:
+            continue
+        if "cdn-cgi/trace" in url:
+            m = re.search(r"^ip=(.+)$", txt, re.M)
+            ip = m.group(1).strip() if m else ""
+        else:
+            ip = txt.split()[0] if txt.split() else ""
+        if _valid_ip(ip):
+            return ip
+    return ""
+
+
+def public_ip_cached(ttl=600):
+    """读缓存的公网出口 IP；过期就丢给后台线程刷新，绝不阻塞请求。"""
+    now = time.time()
+    with _PUBLIC_IP_LOCK:
+        val = _PUBLIC_IP["value"]
+        if _PUBLIC_IP["busy"]:
+            return val
+        if val and now - _PUBLIC_IP["at"] <= ttl:
+            return val
+        if not val and now - _PUBLIC_IP["at"] <= 60:   # 失败后 60s 内不重试
+            return val
+        _PUBLIC_IP["busy"] = True
+
+    def _work():
+        got = _probe_public_ip()
+        with _PUBLIC_IP_LOCK:
+            if got:
+                _PUBLIC_IP.update({"value": got, "at": time.time(), "err": ""})
+            else:
+                _PUBLIC_IP.update({"err": "查询超时或不可达", "at": time.time()})
+            _PUBLIC_IP["busy"] = False
+
+    threading.Thread(target=_work, daemon=True).start()
+    return val
+
+
+def local_ips():
+    """本机业务 IPv4：默认路由源地址优先，跳过 docker/cni 网桥与保留段。"""
+    out = []
+    res = run(["ip", "-4", "route", "get", "1.1.1.1"], timeout=2)
+    m = re.search(r"\bsrc (\d+\.\d+\.\d+\.\d+)", res.stdout or "")
+    if m and _valid_ip(m.group(1)):
+        out.append(m.group(1))
+    res = run(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=2)
+    for line in (res.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        iface, addr = parts[1].split("@")[0], parts[3]
+        if re.match(r"^(docker|br-|veth|virbr|cni|flannel|tun|tap|wg|tailscale|zt)", iface):
+            continue
+        ip = addr.split("/")[0]
+        if not _valid_ip(ip) or ip.startswith("198.18.") or ip.startswith("169.254."):
+            continue
+        if ip not in out:
+            out.append(ip)
+    if not out:
+        res = run(["hostname", "-I"], timeout=2)
+        for tok in (res.stdout or "").split():
+            if _valid_ip(tok) and tok not in out:
+                out.append(tok)
+    return out
 
 
 def read_text(path, limit=2 * 1024 * 1024):
@@ -1997,10 +2087,9 @@ class Handler(BaseHTTPRequestHandler):
         disk = shutil.disk_usage("/")
         uptime = float(read_text("/proc/uptime").split()[0] or 0) if read_text("/proc/uptime") else 0
         host = read_text("/etc/hostname").strip() or os.uname().nodename
-        ip = ""
-        res = run(["hostname", "-I"], timeout=2)
-        if res.stdout.strip():
-            ip = res.stdout.split()[0]
+        ips = local_ips()
+        ip = ips[0] if ips else ""
+        public_ip = public_ip_cached()
         return {
             "host": host,
             "kernel": os.uname().release,
@@ -2023,6 +2112,8 @@ class Handler(BaseHTTPRequestHandler):
                 "percent": round(disk.used * 100.0 / disk.total, 1),
             },
             "ip": ip,
+            "ips": ips,
+            "public_ip": public_ip,
             "services": services_payload(),
             "protocols": protocol_states(),
             "job": job_state(),
@@ -2318,6 +2409,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <div class="card"><h3>负载（1/5/15 分钟）</h3><div class="big" id="loadBig">-</div><div class="small" id="loadSmall">-</div></div>
     <div class="card"><h3>磁盘</h3><div class="big" id="diskBig">-</div><div class="bar" id="diskBar"><i style="width:0"></i></div><div class="small" id="diskSmall">-</div></div>
     <div class="card"><h3>运行时间</h3><div class="big" id="uptimeBig">-</div><div class="small" id="hostSmall">-</div></div>
+    <div class="card"><h3>本机 IP</h3><div class="big" id="ipBig">-</div><div class="small" id="ipSmall">-</div></div>
   </div>
   <h3 class="sec">服务状态</h3>
   <table><thead><tr><th>服务</th><th>状态</th><th>PID</th><th>内存</th></tr></thead><tbody id="svcMini"></tbody></table>
@@ -2753,7 +2845,9 @@ async function loadStatus(){
   $("#diskSmall").textContent=d.disk.percent+"% 已用 · 剩余 "+fmtBytes(d.disk.free/1024);
   $("#diskBar").querySelector("i").style.width=d.disk.percent+"%";
   $("#uptimeBig").textContent=fmtDur(d.uptime);
-  $("#hostSmall").textContent=d.host+" · "+d.kernel+" · "+d.ip;
+  $("#hostSmall").textContent=d.host+" · "+d.kernel;
+  $("#ipBig").textContent=d.public_ip||"检测中…";
+  $("#ipSmall").textContent="内网 "+(((d.ips||[]).join(" · "))||d.ip||"-");
   $("#svcMini").innerHTML=d.services.map(s=>svcRow(s,false)).join("")||`<tr><td colspan="4" class="muted">暂无服务</td></tr>`;
   $("#svcRows").innerHTML=d.services.map(s=>svcRow(s,true)).join("")||`<tr><td colspan="6" class="muted">暂无服务</td></tr>`;
   $("#nodeMini").innerHTML=d.protocols.filter(p=>p.enabled).map(p=>`<tr><td>${esc(p.label)}</td><td><code>${esc(p.port)}</code></td><td><span class="dot ok"></span>已启用</td></tr>`).join("")||`<tr><td colspan="3" class="muted">尚未部署</td></tr>`;

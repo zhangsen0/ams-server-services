@@ -74,6 +74,10 @@ check "/api/market" 404
 # ---- 内核源：读写配置 + 非法输入拒绝 ----
 json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)" 2>/dev/null || echo ERR; }
 
+# 概览：本机 IP 字段（public_ip 走缓存后台刷新，可能首帧为空，但字段必须在）
+ip_fields=$(curl -s -m 8 -b "$JAR" "$BASE/api/status" | json "'public_ip' in d and isinstance(d.get('ips'),list) and isinstance(d.get('ip'),str)")
+[[ "$ip_fields" == "True" ]] && echo "ok   status 含 public_ip / ips / ip" || { echo "FAIL status IP 字段：$ip_fields"; fail=1; }
+
 src_json=$(curl -s -m 8 -b "$JAR" "$BASE/api/settings" | json "len(d.get('sources',{}).get('items',[]))")
 [[ "$src_json" == "3" ]] && echo "ok   settings.sources.items=3" || { echo "FAIL settings.sources.items=$src_json"; fail=1; }
 src_form=$(curl -s -m 8 -b "$JAR" "$BASE/api/sources" | json "','.join(f['key'] for f in d.get('form',[]))+('|'+str('show_if' in d['form'][1]))")
