@@ -590,6 +590,15 @@ install -m 0644 "$SRC/vendor/argosbx/argosbx.sh" "$PREFIX/vendor/argosbx/argosbx
 install -m 0644 "$SRC/vendor/argosbx/LICENSE" "$PREFIX/vendor/argosbx/LICENSE"
 ln -sfn "$PREFIX/bin/ams" /usr/local/bin/ams
 
+# ---------- 插件清单（面板据此生成菜单与操作，插件目录可增删） ----------
+install -d -m 0755 "$PREFIX/plugins"
+for pdir in "$SRC"/plugins/*/; do
+    pid="$(basename "$pdir")"
+    [[ -f "$pdir/plugin.json" ]] || continue
+    install -d -m 0755 "$PREFIX/plugins/$pid"
+    install -m 0644 "$pdir/plugin.json" "$PREFIX/plugins/$pid/plugin.json"
+done
+
 # EasyTier 管理组件常驻安装（面板里的 EasyTier 页签靠它工作；
 # 真正的 easytier-core 二进制仍按需安装：面板按钮或 ams easytier-install）
 install -d -m 0755 "$PREFIX/extras/easytier" "$PREFIX/easytier"

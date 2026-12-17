@@ -1,0 +1,20 @@
+{
+  "id": "easytier",
+  "name": "EasyTier 中继",
+  "version": "1.1.0",
+  "category": "network",
+  "description": "自建 P2P 组网中继，面板内置概览、对端、路由、模板与自检",
+  "probe": {"kind": "easytier"},
+  "panel": {"tabs": [{"id": "relay", "label": "EasyTier"}]},
+  "install": {"kind": "easytier", "port_key": "et_port", "default_port": 30168},
+  "actions": {
+    "start": [["{{ams}}", "start", "et"]],
+    "stop": [["{{ams}}", "stop", "et"]],
+    "restart": [["{{ams}}", "restart", "et"]],
+    "uninstall": {"cmd": [["{{ams}}", "easytier-remove", "--yes"]], "confirm": "easytier", "label": "卸载 EasyTier"}
+  },
+  "logs": [
+    {"label": "core.log", "path": "{{et_home}}/logs/core.log"},
+    {"label": "etmgr.log", "path": "{{et_home}}/logs/etmgr.log"}
+  ]
+}

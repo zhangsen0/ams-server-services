@@ -504,6 +504,11 @@ def match_procs(needle):
     return rows
 
 
+def visible_services():
+    """EasyTier 未安装时不在服务列表里占位。"""
+    return [s for s in SERVICES if not (s["name"] == "et" and not relay_installed())]
+
+
 def service_state(svc):
     state = "unknown"
     pid = None
@@ -547,6 +552,347 @@ def read_conf():
             val = val.strip().strip("\"'")
             data[key.strip()] = val
     return data
+
+
+# ---------------------------------------------------------------- 插件宿主
+# 面板 = 服务器管理员；其余能力全部以插件（plugins/<id>/plugin.json）声明：
+#   probe    状态探测（kind: nodes|argo|warp|easytier|generic）
+#   actions  启停/重启/卸载等固定 argv（面板只按数组 exec，不拼 shell）
+#   panel    插件注册的菜单页签（未安装则菜单不出现）
+#   logs     可在面板查看的日志文件
+# 规范见 docs/plugins.md
+PLUGIN_DIR = os.path.join(PREFIX, "plugins")
+PLUGIN_INDEX_URL = cfg("PLUGIN_INDEX_URL", "")
+LOG_ALLOW = ("/var/log/ams", PREFIX, "/etc/ams")
+_PLUGINS = {"at": 0, "data": None}
+_PLUGINS_LOCK = threading.Lock()
+
+
+def _expand(tpl):
+    if not isinstance(tpl, str):
+        return tpl
+    return (tpl.replace("{{prefix}}", PREFIX)
+               .replace("{{ams}}", AMS_BIN)
+               .replace("{{ags_home}}", AGS_HOME)
+               .replace("{{et_home}}", ET_HOME)
+               .replace("{{conf}}", AMS_CONF))
+
+
+def load_plugins(force=False):
+    """扫描 plugins/*/plugin.json；缓存 3 秒避免每次请求都读盘。"""
+    now = time.time()
+    with _PLUGINS_LOCK:
+        if not force and _PLUGINS["data"] is not None and now - _PLUGINS["at"] < 3:
+            return _PLUGINS["data"]
+        out = {}
+        try:
+            names = sorted(os.listdir(PLUGIN_DIR))
+        except OSError:
+            names = []
+        for name in names:
+            if name.startswith("_") or name.startswith("."):
+                continue
+            path = os.path.join(PLUGIN_DIR, name, "plugin.json")
+            if not os.path.isfile(path):
+                continue
+            try:
+                man = json.loads(read_text(path, 128 * 1024))
+            except (ValueError, OSError):
+                continue
+            if not isinstance(man, dict) or not man.get("id"):
+                continue
+            man["source"] = "builtin"
+            man["_file"] = path
+            out[str(man["id"])] = man
+        _PLUGINS["data"] = out
+        _PLUGINS["at"] = now
+        return out
+
+
+def _svc_state(name):
+    svc = next((s for s in SERVICES if s["name"] == name), None)
+    if svc is None:
+        return {"state": "inactive", "pid": None, "rss_kb": 0}
+    return service_state(svc)
+
+
+def _ports_pairs(raw):
+    out = []
+    for item in (raw or "").split():
+        if "=" in item:
+            key, port = item.split("=", 1)
+            out.append({"key": key, "port": port})
+    return out
+
+
+def nodes_state():
+    conf = read_conf()
+    protos = [x for x in (conf.get("AMS_PROTOCOLS") or "").split() if x]
+    xr, sb = _svc_state("xr"), _svc_state("sb")
+    running = bool(xr["pid"] or sb["pid"])
+    installed = bool(protos) or bool(xr["rss_kb"] or sb["rss_kb"])
+    ports = _ports_pairs(conf.get("AMS_PORTS"))
+    if ports:
+        summary = "%d 个节点 · %s" % (len(protos) or len(ports), "、".join("%s:%s" % (p["key"], p["port"]) for p in ports))
+    elif protos:
+        summary = "%d 个节点（未记录端口）" % len(protos)
+    else:
+        summary = "未部署任何节点"
+    return {
+        "installed": installed,
+        "running": running,
+        "summary": summary,
+        "rss_kb": (xr["rss_kb"] or 0) + (sb["rss_kb"] or 0),
+        "protocols": protos,
+        "ports": ports,
+        "services": [dict(xr, name="xr"), dict(sb, name="sb")],
+    }
+
+
+def argo_state():
+    conf = read_conf()
+    proto = (conf.get("AMS_ARGO") or "").strip()
+    domain = (conf.get("AMS_ARGO_DOMAIN") or "").strip()
+    binp = os.path.isfile(os.path.join(AGS_HOME, "cloudflared"))
+    st = _svc_state("argo")
+    installed = bool(binp and proto)
+    if not installed:
+        summary = "未启用"
+    elif domain:
+        summary = "协议 %s · 固定域名 %s" % (proto, domain)
+    else:
+        summary = "协议 %s · 临时 trycloudflare 域名" % proto
+    return {
+        "installed": installed,
+        "running": bool(st["pid"]),
+        "summary": summary,
+        "rss_kb": st["rss_kb"] or 0,
+        "services": [dict(st, name="argo")],
+    }
+
+
+def warp_state():
+    conf = read_conf()
+    mode = (conf.get("AMS_WARP") or "").strip()
+    in_conf = False
+    for fname in ("xr.json", "sb.json"):
+        if '"warp' in read_text(os.path.join(AGS_HOME, fname)):
+            in_conf = True
+            break
+    installed = bool(mode or in_conf)
+    return {
+        "installed": installed,
+        "running": installed,
+        "summary": ("模式 %s" % mode) if mode else ("节点配置中存在 WARP 出站" if in_conf else "未启用"),
+        "rss_kb": 0,
+        "services": [],
+    }
+
+
+def easytier_state():
+    try:
+        rs = relay_status()
+    except Exception:  # noqa: BLE001
+        rs = {"installed": False, "core_up": False}
+    installed = bool(rs.get("installed"))
+    ov = rs.get("overview") or {}
+    summary = ("中继端口 %s · RSS %s" % (et_cfg("ET_PORT", "30168"), ov.get("rss") or "-")) if installed else "未安装"
+    return {
+        "installed": installed,
+        "running": bool(rs.get("core_up")),
+        "summary": summary,
+        "rss_kb": 0,
+        "services": [],
+    }
+
+
+def generic_state(man):
+    """第三方插件的通用探测：文件 / 配置键 / 服务进程 / 文本匹配。"""
+    probe = man.get("probe") or {}
+    conf = read_conf()
+    services = [s for s in (probe.get("services") or []) if s in {x["name"] for x in SERVICES}]
+    states = [_svc_state(s) for s in services]
+    has_file = any(os.path.exists(_expand(p)) for p in (probe.get("files") or []))
+    has_key = any((conf.get(k) or "").strip() for k in (probe.get("config_keys") or []))
+    has_grep = False
+    for g in probe.get("grep") or []:
+        pat = str(g.get("pattern") or "")
+        if pat and pat in read_text(_expand(g.get("path", ""))):
+            has_grep = True
+            break
+    installed = bool(has_file or has_key or has_grep)
+    running = any(s.get("pid") for s in states) if services else installed
+    rss = sum(s.get("rss_kb") or 0 for s in states)
+    return {
+        "installed": installed,
+        "running": bool(running),
+        "summary": ("运行中" if running else "已安装 · 未运行") if installed else "未安装",
+        "rss_kb": rss,
+        "services": [dict(s, name=n) for s, n in zip(states, services)],
+    }
+
+
+def _state_of(man):
+    kind = (man.get("probe") or {}).get("kind", "generic")
+    if kind == "nodes":
+        return nodes_state()
+    if kind == "argo":
+        return argo_state()
+    if kind == "warp":
+        return warp_state()
+    if kind == "easytier":
+        return easytier_state()
+    return generic_state(man)
+
+
+def _cmds_of(value):
+    """action 规范 → [[可执行, 参数...], ...]。字符串数组合法，全部展开占位符。"""
+    if isinstance(value, dict):
+        value = value.get("cmd") or []
+    if not value:
+        return []
+    if all(isinstance(x, str) for x in value):
+        return [[_expand(x) for x in value]]
+    out = []
+    for cmd in value:
+        if isinstance(cmd, list) and all(isinstance(x, str) for x in cmd):
+            out.append([_expand(x) for x in cmd])
+    return out
+
+
+def _confirm_of(value):
+    if isinstance(value, dict):
+        return str(value.get("confirm") or "")
+    return ""
+
+
+def plugin_entry(man):
+    st = _state_of(man)
+    acts = []
+    install = man.get("install") or {}
+    if not st["installed"]:
+        if install:
+            acts.append("install")
+    else:
+        spec = man.get("actions") or {}
+        for name in ("start", "restart", "stop", "uninstall"):
+            if spec.get(name):
+                acts.append(name)
+    install = man.get("install") or {}
+    item = {
+        "id": man["id"],
+        "name": man.get("name") or man["id"],
+        "version": str(man.get("version") or ""),
+        "description": man.get("description") or "",
+        "category": man.get("category") or "other",
+        "requires": man.get("requires") or [],
+        "panel_tabs": (man.get("panel") or {}).get("tabs") or [],
+        "actions": acts,
+        "source": man.get("source", "builtin"),
+        "install": {
+            "goto": install.get("goto") or "",
+            "kind": install.get("kind") or "",
+            "default_port": install.get("default_port") or 0,
+        },
+        "logs": [{"label": str(x.get("label") or "")} for x in (man.get("logs") or [])],
+    }
+    item.update({k: st[k] for k in ("installed", "running", "summary", "rss_kb")})
+    return item
+
+
+def plugin_states():
+    mans = load_plugins()
+    items = []
+    for man in mans.values():
+        try:
+            items.append(plugin_entry(man))
+        except Exception as exc:  # noqa: BLE001
+            items.append({"id": man.get("id", "?"), "name": man.get("name", "?"),
+                          "installed": False, "running": False,
+                          "summary": "探测失败：%s" % exc, "rss_kb": 0,
+                          "actions": [], "panel_tabs": [], "source": "builtin"})
+    items.sort(key=lambda x: (x.get("category", ""), x["name"]))
+    return {"items": items, "systemd": HAS_SYSTEMD}
+
+
+def plugin_action(pid, action, confirm=""):
+    mans = load_plugins(force=True)
+    man = mans.get(pid)
+    if man is None:
+        raise ValueError("未知插件")
+    if action == "install":
+        install = man.get("install") or {}
+        if not install:
+            raise ValueError("该插件没有声明安装入口")
+        if install.get("goto") or install.get("kind") == "easytier":
+            raise ValueError("该插件的安装入口由面板向导处理")
+        value = install
+    elif action in ("start", "stop", "restart", "uninstall"):
+        value = (man.get("actions") or {}).get(action)
+        if not value:
+            raise ValueError("该插件不支持此操作")
+        st = _state_of(man)
+        if not st["installed"]:
+            raise ValueError("插件尚未安装")
+    else:
+        raise ValueError("未知操作")
+
+    want = _confirm_of(value)
+    if action == "uninstall" and want and confirm != want:
+        raise ValueError("确认词不正确，已取消卸载")
+
+    cmds = _cmds_of(value)
+    if not cmds:
+        raise ValueError("插件动作未定义可执行命令")
+
+    out = []
+    for cmd in cmds:
+        out.append("$ " + mask_cmd(cmd))
+        if DRY_RUN:
+            out.append("[dry-run] command not executed")
+            continue
+        res = run(cmd, timeout=180)
+        text = ((res.stdout or "") + (res.stderr or "")).strip()
+        if text:
+            out.append(text)
+        if res.returncode != 0:
+            out.append("[失败] 退出码 %d" % res.returncode)
+            load_plugins(force=True)
+            return {"ok": False, "output": "\n".join(out), **plugin_states()}
+    load_plugins(force=True)
+    return {"ok": True, "output": "\n".join(out), **plugin_states()}
+
+
+def _log_ok(path):
+    real = os.path.realpath(path)
+    for base in LOG_ALLOW:
+        b = os.path.realpath(base)
+        if real == b or real.startswith(b.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def plugin_logs(pid, index, lines=80):
+    mans = load_plugins(force=True)
+    man = mans.get(pid)
+    if man is None:
+        raise ValueError("未知插件")
+    entries = man.get("logs") or []
+    try:
+        idx = int(index or 0)
+    except ValueError:
+        idx = 0
+    if idx < 0 or idx >= len(entries):
+        raise ValueError("日志项不存在")
+    entry = entries[idx]
+    path = _expand(str(entry.get("path") or ""))
+    if not path or not _log_ok(path):
+        raise ValueError("日志路径不在允许范围")
+    try:
+        lines = max(1, min(2000, int(lines)))
+    except ValueError:
+        lines = 80
+    return {"label": entry.get("label") or path, "path": path, "text": tail(path, lines)}
 
 
 def public_host(handler):
@@ -896,7 +1242,21 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, self.status_payload())
             elif path == "/api/services":
                 if self.require_auth():
-                    self.send_json(200, {"services": [service_state(s) for s in SERVICES], "systemd": HAS_SYSTEMD})
+                    self.send_json(200, {"services": [service_state(s) for s in visible_services()], "systemd": HAS_SYSTEMD})
+            elif path in ("/api/plugins", "/api/components"):
+                if self.require_auth():
+                    self.send_json(200, plugin_states())
+            elif path == "/api/plugin/logs":
+                q = parse_qs(urlparse(self.path).query)
+                if self.require_auth():
+                    try:
+                        self.send_json(200, plugin_logs(
+                            (q.get("id") or [""])[0],
+                            (q.get("i") or ["0"])[0],
+                            (q.get("lines") or ["80"])[0],
+                        ))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
             elif path == "/api/nodes":
                 if self.require_auth():
                     self.send_json(200, self.nodes_payload())
@@ -987,6 +1347,17 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": str(exc)})
                     return
                 self.send_json(200, {"ok": True, "job": job_state()})
+            elif path in ("/api/plugin", "/api/component"):
+                body = self.body_json()
+                pid = str(body.get("name") or body.get("id") or "")
+                action = str(body.get("action", ""))
+                confirm = str(body.get("confirm", ""))
+                try:
+                    self.send_json(200, plugin_action(pid, action, confirm))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except RuntimeError as exc:
+                    self.send_json(409, {"error": str(exc)})
             elif path == "/api/password":
                 body = self.body_json()
                 old = str(body.get("old", ""))
@@ -1080,7 +1451,7 @@ class Handler(BaseHTTPRequestHandler):
                 "percent": round(disk.used * 100.0 / disk.total, 1),
             },
             "ip": ip,
-            "services": [service_state(s) for s in SERVICES],
+            "services": [service_state(s) for s in visible_services()],
             "protocols": protocol_states(),
             "job": job_state(),
             "systemd": HAS_SYSTEMD,
@@ -1244,21 +1615,28 @@ LOGIN_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AMS 登录</title>
 <style>
-:root{color-scheme:dark}
+html{color-scheme:light}
+:root{--bg:#f6f8fb;--box:#ffffff;--line:#e3e8ef;--text:#0f172a;--muted:#64748b;--label:#475569;--input:#ffffff;--err-fg:#b91c1c;--err-bd:#fecaca;--err-bg:#fef2f2;--shadow:0 18px 50px rgba(15,23,42,.10)}
+html[data-theme="dark"]{color-scheme:dark;--bg:#0b1020;--box:#121a2e;--line:#24304d;--text:#e6edf3;--muted:#8b9bb4;--label:#a9b7cc;--input:#0b1222;--err-fg:#ffb4bf;--err-bd:#6b1f2b;--err-bg:#3b1219;--shadow:0 20px 60px rgba(0,0,0,.45)}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1020;color:#e6edf3;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
-.box{width:min(360px,92vw);background:#121a2e;border:1px solid #24304d;border-radius:14px;padding:28px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
+.box{width:min(360px,92vw);background:var(--box);border:1px solid var(--line);border-radius:14px;padding:28px;box-shadow:var(--shadow)}
 h1{margin:0 0 4px;font-size:20px}
-p.sub{margin:0 0 22px;color:#8b9bb4;font-size:12px}
-label{display:block;font-size:12px;color:#a9b7cc;margin-bottom:6px}
-input{width:100%;padding:11px 12px;border-radius:9px;border:1px solid #2b3a5c;background:#0b1222;color:#e6edf3;font-size:14px;outline:none}
-input:focus{border-color:#3b82f6}
+p.sub{margin:0 0 22px;color:var(--muted);font-size:12px}
+label{display:block;font-size:12px;color:var(--label);margin-bottom:6px}
+input{width:100%;padding:11px 12px;border-radius:9px;border:1px solid var(--line);background:var(--input);color:var(--text);font-size:14px;outline:none}
+input:focus{border-color:#2563eb}
 button{margin-top:16px;width:100%;padding:11px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-weight:600;font-size:14px;cursor:pointer}
 button:hover{background:#1d4ed8}
-.err{margin:0 0 14px;padding:9px 11px;border-radius:8px;background:#3b1219;border:1px solid #6b1f2b;color:#ffb4bf;font-size:12px}
-.foot{margin-top:18px;color:#5f6f88;font-size:11px;text-align:center}
-</style></head>
+.err{margin:0 0 14px;padding:9px 11px;border-radius:8px;background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err-fg);font-size:12px}
+.foot{margin-top:18px;color:var(--muted);font-size:11px;text-align:center}
+.theme{position:fixed;right:14px;top:12px;background:transparent;border:1px solid var(--line);color:var(--muted);width:auto;margin:0;padding:5px 10px;font-weight:400;font-size:12px}
+.theme:hover{background:transparent;border-color:var(--muted)}
+</style>
+<script>try{if(localStorage.getItem("ams-theme")==="dark")document.documentElement.dataset.theme="dark"}catch(e){}</script>
+</head>
 <body>
+<button class="theme" id="themeBtn" type="button">🌙 暗色</button>
 <form class="box" method="post" action="/login">
   <h1>AMS 管理面板</h1>
   <p class="sub">小内存服务器 · 节点与服务管理</p>
@@ -1268,6 +1646,9 @@ button:hover{background:#1d4ed8}
   <button type="submit">登录</button>
   <div class="foot">默认用户 admin · 密码见 /root/ams-panel.txt</div>
 </form>
+<script>
+(function(){var b=document.getElementById("themeBtn");function paint(){var d=document.documentElement.dataset.theme==="dark";b.textContent=d?"☀️ 亮色":"🌙 暗色";}paint();b.onclick=function(){var t=document.documentElement.dataset.theme==="dark"?"light":"dark";try{localStorage.setItem("ams-theme",t)}catch(e){}document.documentElement.dataset.theme=t==="dark"?"dark":"";paint();};})();
+</script>
 </body></html>
 """
 
@@ -1276,25 +1657,39 @@ APP_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AMS 管理面板</title>
 <style>
-:root{color-scheme:dark;--bg:#0b1020;--card:#121a2e;--line:#24304d;--text:#e6edf3;--muted:#8b9bb4;--blue:#3b82f6;--green:#22c55e;--red:#ef4444;--amber:#f59e0b}
+html{color-scheme:light}
+:root{--bg:#f6f8fb;--card:#ffffff;--line:#e3e8ef;--text:#0f172a;--muted:#64748b;
+--head:#ffffff;--btn:#f1f5f9;--btn-hover:#e2e8f0;--input:#ffffff;--pre:#f8fafc;--th:#f1f5f9;--bar:#e2e8f0;
+--blue:#2563eb;--green:#16a34a;--red:#dc2626;--amber:#d97706;
+--pill-ok-fg:#15803d;--pill-ok-bd:#bbf7d0;--pill-ok-bg:#f0fdf4;
+--pill-bad-fg:#b91c1c;--pill-bad-bd:#fecaca;--pill-bad-bg:#fef2f2;
+--danger-fg:#b91c1c;--danger-bd:#fecaca;--danger-bg:#fef2f2;
+--toast-bg:#ffffff;--toast-bd:#cbd5e1;--toast-fg:#0f172a}
+html[data-theme="dark"]{color-scheme:dark;--bg:#0b1020;--card:#121a2e;--line:#24304d;--text:#e6edf3;--muted:#8b9bb4;
+--head:#0e1526;--btn:#18233c;--btn-hover:#1d2a47;--input:#0b1222;--pre:#080d19;--th:#0f172a;--bar:#1e293b;
+--blue:#3b82f6;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;
+--pill-ok-fg:#86efac;--pill-ok-bd:#14532d;--pill-ok-bg:#052e16;
+--pill-bad-fg:#fca5a5;--pill-bad-bd:#7f1d1d;--pill-bad-bg:#2a0b0b;
+--danger-fg:#ffb4bf;--danger-bd:#6b1f2b;--danger-bg:#3b1219;
+--toast-bg:#13233f;--toast-bd:#2b4670;--toast-fg:#dbeafe}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
-header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line);background:#0e1526;position:sticky;top:0;z-index:5}
+header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--head);position:sticky;top:0;z-index:5}
 header h1{margin:0;font-size:16px;font-weight:700;letter-spacing:.2px}
 header h1 span{color:var(--muted);font-weight:400;font-size:12px;margin-left:6px}
 header .grow{flex:1}
 .pill{font-size:11px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
-.pill.ok{color:#86efac;border-color:#14532d;background:#052e16}
-.pill.bad{color:#fca5a5;border-color:#7f1d1d;background:#2a0b0b}
-button{font:inherit;cursor:pointer;border:1px solid var(--line);background:#18233c;color:var(--text);padding:7px 12px;border-radius:8px}
-button:hover{border-color:#3a4a6e;background:#1d2a47}
+.pill.ok{color:var(--pill-ok-fg);border-color:var(--pill-ok-bd);background:var(--pill-ok-bg)}
+.pill.bad{color:var(--pill-bad-fg);border-color:var(--pill-bad-bd);background:var(--pill-bad-bg)}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--btn);color:var(--text);padding:7px 12px;border-radius:8px}
+button:hover{border-color:var(--muted);background:var(--btn-hover)}
 button.primary{background:#2563eb;border-color:#2563eb;color:#fff}
 button.primary:hover{background:#1d4ed8}
-button.danger{background:#3b1219;border-color:#6b1f2b;color:#ffb4bf}
+button.danger{background:var(--danger-bg);border-color:var(--danger-bd);color:var(--danger-fg)}
 button.mini{padding:4px 9px;font-size:12px}
-nav{display:flex;gap:2px;padding:0 14px;border-bottom:1px solid var(--line);background:#0e1526;overflow:auto}
+nav{display:flex;gap:2px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--head);overflow:auto}
 nav a{padding:11px 14px;color:var(--muted);text-decoration:none;font-size:13px;border-bottom:2px solid transparent;white-space:nowrap}
-nav a.on{color:#fff;border-bottom-color:var(--blue)}
+nav a.on{color:var(--text);border-bottom-color:var(--blue)}
 main{padding:20px;max-width:1100px;margin:0 auto}
 section{display:none}
 section.on{display:block}
@@ -1303,53 +1698,59 @@ section.on{display:block}
 .card h3{margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:500}
 .card .big{font-size:22px;font-weight:700}
 .card .small{font-size:11px;color:var(--muted);margin-top:2px}
-.bar{height:6px;border-radius:99px;background:#1e293b;margin-top:9px;overflow:hidden}
+.bar{height:6px;border-radius:99px;background:var(--bar);margin-top:9px;overflow:hidden}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#22d3ee)}
 .bar.warn i{background:linear-gradient(90deg,#f59e0b,#ef4444)}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:middle}
-th{color:var(--muted);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.5px;background:#0f172a}
+th{color:var(--muted);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.5px;background:var(--th)}
 tr:last-child td{border-bottom:0}
 .dot{display:inline-block;width:7px;height:7px;border-radius:99px;margin-right:6px;background:#64748b}
 .dot.ok{background:var(--green)}.dot.bad{background:var(--red)}.dot.warn{background:var(--amber)}
 code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-pre{background:#080d19;border:1px solid var(--line);border-radius:10px;padding:13px;overflow:auto;max-height:420px;font-size:12px;white-space:pre-wrap;word-break:break-all}
+pre{background:var(--pre);border:1px solid var(--line);border-radius:10px;padding:13px;overflow:auto;max-height:420px;font-size:12px;white-space:pre-wrap;word-break:break-all}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .row>*{margin:0}
 .spacer{flex:1}
 .muted{color:var(--muted)}
 .small{font-size:12px}
 .linkbox{display:flex;gap:8px;margin-top:6px}
-.linkbox input{flex:1;min-width:0;padding:7px 9px;border-radius:7px;border:1px solid var(--line);background:#0b1222;color:var(--text);font-size:12px}
+.linkbox input{flex:1;min-width:0;padding:7px 9px;border-radius:7px;border:1px solid var(--line);background:var(--input);color:var(--text);font-size:12px}
 .protos{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin:10px 0 16px}
-.proto{display:flex;align-items:center;gap:9px;background:#0f172a;border:1px solid var(--line);border-radius:9px;padding:9px 11px}
+.proto{display:flex;align-items:center;gap:9px;background:var(--th);border:1px solid var(--line);border-radius:9px;padding:9px 11px}
 .proto input[type=checkbox]{width:16px;height:16px;accent-color:#2563eb}
 .proto .name{flex:1;font-size:12px}
-.proto input[type=number]{width:76px;padding:5px 7px;border-radius:6px;border:1px solid var(--line);background:#0b1222;color:var(--text);font-size:12px}
+.proto input[type=number]{width:76px;padding:5px 7px;border-radius:6px;border:1px solid var(--line);background:var(--input);color:var(--text);font-size:12px}
 .field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px}
 .field label{font-size:12px;color:var(--muted)}
-.field input{max-width:420px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:#0b1222;color:var(--text)}
+.field input,.field select{max-width:420px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);color:var(--text);font:inherit;line-height:1.55}
+select{font:inherit;line-height:1.55;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);color:var(--text);max-width:100%}
+select:focus,input:focus{outline:none;border-color:var(--blue)}
 h2{font-size:15px;margin:0 0 12px}
 h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:uppercase;letter-spacing:.5px}
-.toast{position:fixed;right:16px;bottom:16px;background:#13233f;border:1px solid #2b4670;color:#dbeafe;padding:10px 14px;border-radius:9px;font-size:12px;opacity:0;transform:translateY(8px);transition:.2s;z-index:20;max-width:70vw}
+.toast{position:fixed;right:16px;bottom:16px;background:var(--toast-bg);border:1px solid var(--toast-bd);color:var(--toast-fg);box-shadow:0 8px 24px rgba(15,23,42,.14);padding:10px 14px;border-radius:9px;font-size:12px;opacity:0;transform:translateY(8px);transition:.2s;z-index:20;max-width:70vw}
 .toast.on{opacity:1;transform:none}
 @media(max-width:600px){main{padding:12px}header{padding:12px}th:nth-child(3),td:nth-child(3){display:none}}
-</style></head>
+</style>
+<script>try{if(localStorage.getItem("ams-theme")==="dark")document.documentElement.dataset.theme="dark"}catch(e){}</script>
+</head>
 <body>
 <header>
   <h1>AMS<span>小服务器管理面板</span></h1>
   <span class="pill" id="statePill">连接中</span>
   <div class="grow"></div>
   <span class="small muted" id="userBox">__USER__</span>
+  <button class="mini" id="themeBtn" title="切换亮色/暗色">🌙 暗色</button>
   <button class="mini" id="logout">退出</button>
 </header>
 <nav>
   <a href="#" data-tab="overview" class="on">概览</a>
   <a href="#" data-tab="services">服务</a>
-  <a href="#" data-tab="relay">EasyTier</a>
-  <a href="#" data-tab="nodes">节点</a>
+  <a href="#" data-tab="plugins">插件</a>
+  <a href="#" data-tab="nodes" data-plugin="nodes" hidden>节点</a>
   <a href="#" data-tab="logs">日志</a>
   <a href="#" data-tab="deploy">部署</a>
+  <a href="#" data-tab="relay" data-plugin="easytier" hidden>EasyTier</a>
   <a href="#" data-tab="settings">设置</a>
 </nav>
 <main>
@@ -1370,6 +1771,26 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <h2>服务管理</h2>
   <p class="small muted">启停由 systemd 接管；Xray / Sing-box 已加 32MiB GOMEMLIMIT 与 56M 内存上限。</p>
   <table><thead><tr><th>服务</th><th>状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody id="svcRows"></tbody></table>
+</section>
+
+<section id="tab-plugins">
+  <h2>插件管理</h2>
+  <p class="small muted">面板只做服务器管理（资源、服务、网络、账号）。节点、Argo、WARP、EasyTier 等都是插件：安装后才会出现对应菜单，卸载后菜单自动消失。卸载会停止服务并删除其配置与数据，需输入插件 ID 确认。</p>
+  <h3 class="sec">已安装</h3>
+  <div class="grid" id="pluginGrid"><div class="card"><div class="small muted">加载中…</div></div></div>
+  <h3 class="sec">插件市场</h3>
+  <p class="small muted">仓库内置插件；把插件目录放进 <code>plugins/&lt;id&gt;/plugin.json</code> 后刷新即可出现在这里。</p>
+  <div class="grid" id="marketGrid"></div>
+  <h3 class="sec">插件日志</h3>
+  <div class="row">
+    <select id="pluginLogSel"></select>
+    <select id="pluginLogLines"><option>60</option><option selected>200</option><option>500</option></select>
+    <button class="mini" id="pluginLogBtn">刷新</button>
+    <span class="small muted" id="pluginLogMeta"></span>
+  </div>
+  <pre id="pluginLog">-</pre>
+  <h3 class="sec">操作输出</h3>
+  <pre id="pluginOut">-</pre>
 </section>
 
 <section id="tab-relay">
@@ -1545,6 +1966,140 @@ function fmtBytes(kb){if(!kb)return"0 MB";const mb=kb/1024;return mb>=1024?(mb/1
 function fmtDur(sec){sec=Math.max(0,sec|0);const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60);return d?`${d}天 ${h}小时`:(h?`${h}小时 ${m}分`:`${m}分钟`);}
 function stateDot(s){const ok=["active","running","active (running)"].includes(s);const bad=["failed","inactive","dead"].includes(s);return `<span class="dot ${ok?"ok":bad?"bad":"warn"}"></span>${esc(s)}`;}
 
+// ---- 主题：默认亮色，暗色存 localStorage
+function paintTheme(){const b=document.getElementById("themeBtn");if(b)b.textContent=document.documentElement.dataset.theme==="dark"?"☀️ 亮色":"🌙 暗色";}
+paintTheme();
+document.getElementById("themeBtn").onclick=()=>{
+  const dark=document.documentElement.dataset.theme==="dark";
+  const t=dark?"light":"dark";
+  try{localStorage.setItem("ams-theme",t);}catch(e){}
+  document.documentElement.dataset.theme=dark?"":"dark";
+  paintTheme();
+};
+
+// ---- 插件管理（面板只做服务器管理，业务能力全部插件化）
+const PLUGIN_VERBS={install:["primary","安装"],start:["","启动"],restart:["","重启"],stop:["","停止"],uninstall:["danger","卸载"]};
+let PLUGINS=[];
+function escAttr(x){return esc(x);}
+function pluginButtons(p){
+  return (p.actions||[]).map(a=>{
+    const m=PLUGIN_VERBS[a]||["",a];
+    return `<button class="mini ${m[0]}" data-pid="${escAttr(p.id)}" data-pact="${a}" data-plabel="${escAttr(p.name)}">${m[1]}</button>`;
+  }).join(" ")||`<span class="small muted">无可用操作</span>`;
+}
+function pluginCard(p){
+  const dot=p.running?"ok":p.installed?"warn":"bad";
+  const state=p.running?"运行中":p.installed?"已安装 · 未运行":"未安装";
+  const meta=[p.version?"v"+p.version:"",p.rss_kb?fmtBytes(p.rss_kb):""].filter(Boolean).join(" · ");
+  return `<div class="card">
+    <h3>${esc(p.name)}</h3>
+    <div class="big"><span class="dot ${dot}"></span>${state}</div>
+    <div class="small">${esc(p.summary||"")}</div>
+    <div class="small muted" style="margin-top:2px">${esc(p.description||"")}</div>
+    <div class="small muted" style="margin-top:2px">${esc(meta)}</div>
+    <div class="row" style="margin-top:10px">${pluginButtons(p)}</div>
+  </div>`;
+}
+function applyPluginTabs(){
+  document.querySelectorAll("nav a[data-plugin]").forEach(a=>{
+    const p=PLUGINS.find(x=>x.id===a.dataset.plugin);
+    const tabs=(p&&p.panel_tabs)||[];
+    const show=!!(p&&p.installed&&tabs.some(t=>t.id===a.dataset.tab));
+    a.hidden=!show;
+    if(!show&&a.classList.contains("on"))setTab("plugins");
+  });
+}
+function fillPluginLogs(){
+  const sel=document.getElementById("pluginLogSel");
+  if(!sel)return;
+  const opts=[];
+  PLUGINS.filter(p=>p.installed).forEach(p=>{
+    (p.logs||[]).forEach((l,i)=>opts.push(`<option value="${escAttr(p.id)}:${i}">${esc(p.name)} · ${esc(l.label)}</option>`));
+  });
+  sel.innerHTML=opts.join("")||`<option value="">暂无插件日志</option>`;
+}
+function renderPlugins(d){
+  PLUGINS=d.items||[];
+  const grid=document.getElementById("pluginGrid");
+  const market=document.getElementById("marketGrid");
+  const installed=PLUGINS.filter(p=>p.installed);
+  const rest=PLUGINS.filter(p=>!p.installed);
+  grid.innerHTML=installed.map(pluginCard).join("")||`<div class="card"><div class="small muted">还没有安装任何插件</div></div>`;
+  market.innerHTML=rest.map(pluginCard).join("")||`<div class="card"><div class="small muted">全部已安装</div></div>`;
+  document.querySelectorAll("#pluginGrid button[data-pid],#marketGrid button[data-pid]").forEach(b=>{
+    b.onclick=()=>pluginClick(b.dataset.pid,b.dataset.pact,b.dataset.plabel);
+  });
+  applyPluginTabs();
+  fillPluginLogs();
+}
+async function loadPlugins(){
+  try{renderPlugins(await api("/api/plugins"));}catch(e){toast("插件列表读取失败："+e.message);}
+}
+async function loadPluginLog(){
+  const sel=document.getElementById("pluginLogSel");
+  if(!sel||!sel.value){document.getElementById("pluginLog").textContent="没有可查看的插件日志";return;}
+  const [pid,idx]=sel.value.split(":");
+  const lines=document.getElementById("pluginLogLines").value;
+  document.getElementById("pluginLogMeta").textContent="加载中…";
+  try{
+    const d=await api(`/api/plugin/logs?id=${encodeURIComponent(pid)}&i=${idx}&lines=${lines}`);
+    document.getElementById("pluginLog").textContent=d.text||"（空）";
+    document.getElementById("pluginLogMeta").textContent=d.label+" · "+new Date().toLocaleTimeString();
+  }catch(e){
+    document.getElementById("pluginLog").textContent="读取失败："+e.message;
+    document.getElementById("pluginLogMeta").textContent="";
+  }
+}
+function pluginGotoDeploy(tab){
+  setTab(tab||"deploy");
+  toast("已切到部署页，选择需要的协议后开始部署");
+}
+async function pluginClick(pid,action,label){
+  const p=PLUGINS.find(x=>x.id===pid);
+  if(!p)return;
+  const out=document.getElementById("pluginOut");
+  if(action==="install"){
+    const info=p.install||{};
+    if(info.goto){pluginGotoDeploy(info.goto);return;}
+    if(info.kind==="easytier"){
+      const raw=prompt("EasyTier 中继端口（TCP+UDP）",String(info.default_port||30168));
+      if(raw===null)return;
+      const port=parseInt(raw,10);
+      if(!(port>0&&port<65536)){toast("端口无效");return;}
+      out.textContent="安装中…";
+      try{
+        await api("/api/relay/action",{method:"POST",body:{do:"install",et_port:port}});
+        out.textContent="EasyTier 安装任务已启动，进度见 EasyTier 页";
+        toast("安装任务已启动");
+        await loadPlugins();
+        setTab("relay");
+      }catch(e){out.textContent="失败："+e.message;toast("失败："+e.message);}
+      return;
+    }
+  }
+  const verb=PLUGIN_VERBS[action]?PLUGIN_VERBS[action][1]:action;
+  if(action==="uninstall"){
+    const typed=prompt(`卸载「${label}」会停止服务并删除其配置与数据。\n\n请输入插件 ID ${pid} 确认：`);
+    if(typed===null)return;
+    if(typed.trim()!==pid){toast("确认词不匹配，已取消");return;}
+    if(!confirm(`最后确认：立即卸载「${label}」？此操作不可撤销。`))return;
+  }else if(!confirm(`确定${verb}「${label}」？`))return;
+  out.textContent="执行中…";
+  try{
+    const r=await api("/api/plugin",{method:"POST",body:{name:pid,action,confirm:action==="uninstall"?pid:""}});
+    out.textContent=r.output||"完成";
+    if(r.items)renderPlugins({items:r.items});
+    toast(r.ok?verb+"完成":verb+"失败，见输出");
+    loadStatus();
+  }catch(e){
+    out.textContent="失败："+e.message;
+    toast("失败："+e.message);
+  }
+}
+document.getElementById("pluginLogBtn").onclick=loadPluginLog;
+document.getElementById("pluginLogSel").onchange=loadPluginLog;
+document.getElementById("pluginLogLines").onchange=loadPluginLog;
+
 function setTab(name){
   document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.tab===name));
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
@@ -1552,9 +2107,10 @@ function setTab(name){
   if(name==="nodes")loadNodes();
   if(name==="deploy"){renderProtos();toggleArgoFields();loadArgoDefaults();}
   if(name==="settings")loadSettings();
+  if(name==="plugins")loadPlugins();
   if(name==="relay")loadRelay();
 }
-document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();setTab(a.dataset.tab);});
+document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();if(a.hidden)return;setTab(a.dataset.tab);});
 
 async function loadStatus(){
   let d;
@@ -1794,6 +2350,7 @@ $("#savePass").onclick=async()=>{
 $("#logout").onclick=async()=>{await fetch("/logout",{method:"POST"});location="/login";};
 
 loadStatus();
+loadPlugins();
 setInterval(()=>{if(document.visibilityState==="visible")loadStatus();},5000);
 setInterval(()=>{if(document.visibilityState==="visible"&&$("#tab-logs").classList.contains("on"))loadLogs();},10000);
 </script>

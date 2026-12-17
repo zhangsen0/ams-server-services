@@ -1,0 +1,24 @@
+{
+  "id": "example",
+  "name": "示例插件",
+  "version": "0.1.0",
+  "category": "other",
+  "description": "复制本目录为 plugins/<id>/plugin.json 即可接入面板",
+  "requires": [],
+  "probe": {
+    "kind": "generic",
+    "services": [],
+    "files": ["{{prefix}}/example/binary"],
+    "config_keys": ["AMS_EXAMPLE"],
+    "grep": [{"path": "{{ags_home}}/xr.json", "pattern": "example"}]
+  },
+  "panel": {"tabs": [{"id": "example", "label": "示例"}]},
+  "install": {"cmd": [["{{prefix}}/example/install.sh"]]},
+  "actions": {
+    "start": [["{{prefix}}/example/ctl", "start"]],
+    "stop": [["{{prefix}}/example/ctl", "stop"]],
+    "restart": [["{{prefix}}/example/ctl", "restart"]],
+    "uninstall": {"cmd": [["{{prefix}}/example/ctl", "uninstall", "--yes"]], "confirm": "example"}
+  },
+  "logs": [{"label": "example.log", "path": "/var/log/ams/example.log"}]
+}

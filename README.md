@@ -17,11 +17,12 @@
 |---|---|
 | 节点内核 | [argosbx](https://github.com/yonggekkk/argosbx)（V26.11.20，原样集成，GPL-3.0） |
 | 协议 | Vless / Vmess / Hysteria2 / Tuic / AnyTLS / Any-reality / Shadowsocks-2022 / Socks5 / Naiveproxy / Snell-V6 等 15 种 |
-| 管理面板 | `panel/panel.py`，Python 标准库单文件，RSS 约 20MB |
+| 管理面板 | `panel/panel.py`，Python 标准库单文件，RSS 约 20MB；面板 = 服务器管理员，业务能力全部插件化 |
+| 插件体系 | `plugins/<id>/plugin.json` 声明式清单：探测、菜单、动作、日志；未安装的插件不出现在菜单里 |
 | 进程管理 | systemd（无 systemd 时回退 nohup） |
 | 订阅 | 面板直接输出 Clash / Sing-box / 分享链接 / Base64，不额外跑 busybox httpd |
 | 内存保护 | `GOMEMLIMIT` + `MemoryHigh/MemoryMax`，防止内核吃爆小鸡 |
-| EasyTier 中继（可选） | `easytier-core --no-tun`，管理页已并入面板 |
+| EasyTier 中继（可选） | `easytier-core --no-tun`，作为插件安装，管理页已并入面板 |
 
 **默认安装只装管理面板，不装任何节点**（128M 机器先把面板跑稳，节点按需再加）。
 需要节点时用 `--all` 装图中的推荐组合，或用 `--protocols` 自选：
@@ -131,7 +132,21 @@ awk -F'\t' '$1!~/^#/{printf "%-6s %-32s %s\n",$1,$2,$5}' lib/protocols.tsv
 
 ---
 
-## 四、管理面板
+## 四、插件体系
+
+面板只负责服务器管理：概览、系统服务、网络、账号、部署向导。
+节点内核、Argo 隧道、WARP 出站、EasyTier 中继都是**插件**，在面板「插件」页安装 / 启停 / 卸载 / 看日志。
+
+- 插件清单：`plugins/<id>/plugin.json`，声明状态探测、菜单页签、可执行动作、日志路径。
+- 菜单随插件增减：没装节点就没有「节点」页签，没装 EasyTier 就没有「EasyTier」页签。
+- 卸载必须输入插件 ID 确认；面板只按清单里的固定 argv 执行，不拼 shell。
+- 新增插件：把 `plugins/<id>/plugin.json` 放进仓库（或直接放到 `$PREFIX/plugins/<id>/`），刷新面板即可。
+
+完整规范见 [docs/plugins.md](docs/plugins.md)。
+
+---
+
+## 五、管理面板
 
 默认 `http://<公网IP>:18080/`，账号 `admin`，密码见 `/root/ams-panel.txt`。
 
@@ -163,7 +178,7 @@ sudo bash install.sh --yes --panel-bind 127.0.0.1
 
 ---
 
-## 五、内存怎么省的
+## 六、内存怎么省的
 
 | 组件 | 实测/常态 RSS | systemd 上限 |
 |---|---|---|
@@ -183,7 +198,7 @@ sudo bash install.sh --yes --panel-bind 127.0.0.1
 
 ---
 
-## 六、常用命令
+## 七、常用命令
 
 ```bash
 ams status                 # 总览
@@ -208,7 +223,7 @@ ams uninstall --purge      # 连 /opt/ams 一起删
 
 ---
 
-## 七、端口与 NAT
+## 八、端口与 NAT
 
 - 所有节点端口都要在服务商 / 防火墙放行；NAT 小鸡必须使用商家映射的端口。
 - Hysteria2 走 **UDP**；其余默认 TCP（xhttp-tls-UDP 例外）。
@@ -224,7 +239,7 @@ ams uninstall --purge      # 连 /opt/ams 一起删
 
 ---
 
-## 八、安全提醒
+## 九、安全提醒
 
 - 面板密码是随机 16 位，别改成弱口令；不要把 `/root/ams-panel.txt` 发到公开场合。
 - 节点分享链接等同于密码，泄露后任何人都能用你的出口。
@@ -233,7 +248,7 @@ ams uninstall --purge      # 连 /opt/ams 一起删
 
 ---
 
-## 九、升级与卸载
+## 十、升级与卸载
 
 ```bash
 # 更新仓库后重新铺设程序（不动节点配置）
@@ -250,25 +265,26 @@ ams uninstall --purge    # 再删 /opt/ams（含 easytier 二进制）
 
 ---
 
-## 十、目录结构
+## 十一、目录结构
 
 ```text
 install.sh                 一键安装 / 交互选择
 bin/ams                    CLI：部署、状态、日志、订阅、卸载
 lib/protocols.tsv          协议单一真源（key/内核/端口文件/默认端口）
 lib/easytier-install.sh    EasyTier 安装逻辑（仅 --easytier 时调用）
-panel/panel.py             单文件管理面板
+panel/panel.py             单文件管理面板（插件宿主）
+plugins/<id>/plugin.json   插件清单：探测/菜单/动作/日志
 extras/easytier/           可选：中继 core 包装 + etmgr 数据层（供面板调用） + etctl
 systemd/ams-panel.service  面板单元（内存上限 48M）
 systemd/et.service         中继单元（可选，内存上限 96M）
 vendor/argosbx/            原样集成的 argosbx（GPL-3.0）
 config/                    配置样例
-docs/                      协议、面板、内存、EasyTier 说明
+docs/                      协议、面板、内存、EasyTier、插件规范
 ```
 
 ---
 
-## 十一、致谢与许可
+## 十二、致谢与许可
 
 - 节点安装逻辑来自 [yonggekkk/argosbx](https://github.com/yonggekkk/argosbx)，版本 `V26.11.20`，原样放在 `vendor/argosbx/`，未修改。
 - argosbx 与本项目均以 **GPL-3.0** 发布，见 [LICENSE](LICENSE) 与 [vendor/argosbx/LICENSE](vendor/argosbx/LICENSE)。

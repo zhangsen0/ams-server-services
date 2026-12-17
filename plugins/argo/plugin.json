@@ -1,0 +1,17 @@
+{
+  "id": "argo",
+  "name": "Argo 隧道",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "通过 Cloudflare Tunnel 免端口对外，支持固定域名与临时域名",
+  "requires": ["nodes"],
+  "probe": {"kind": "argo"},
+  "install": {"goto": "deploy"},
+  "actions": {
+    "start": [["{{ams}}", "start", "argo"]],
+    "stop": [["{{ams}}", "stop", "argo"]],
+    "restart": [["{{ams}}", "restart", "argo"]],
+    "uninstall": {"cmd": [["{{ams}}", "argo-remove", "--yes"]], "confirm": "argo", "label": "卸载 Argo"}
+  },
+  "logs": [{"label": "Cloudflared", "path": "{{ags_home}}/argo.log"}]
+}

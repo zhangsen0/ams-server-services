@@ -1,0 +1,14 @@
+{
+  "id": "warp",
+  "name": "WARP 出站",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "Cloudflare WARP 出站，缓解落地 IP 风控",
+  "requires": ["nodes"],
+  "probe": {"kind": "warp"},
+  "install": {"goto": "deploy"},
+  "actions": {
+    "uninstall": {"cmd": [["{{ams}}", "warp-remove", "--yes"]], "confirm": "warp", "label": "移除 WARP"}
+  },
+  "logs": []
+}

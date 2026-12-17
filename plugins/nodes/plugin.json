@@ -1,0 +1,21 @@
+{
+  "id": "nodes",
+  "name": "节点内核",
+  "version": "1.1.0",
+  "category": "network",
+  "description": "Xray / Sing-box 节点，支持 VLESS、VMess、Hysteria2、TUIC 等协议",
+  "provides": ["xray", "sing-box"],
+  "probe": {"kind": "nodes"},
+  "panel": {"tabs": [{"id": "nodes", "label": "节点"}]},
+  "install": {"goto": "deploy"},
+  "actions": {
+    "start": [["{{ams}}", "start", "xr"], ["{{ams}}", "start", "sb"]],
+    "stop": [["{{ams}}", "stop", "xr"], ["{{ams}}", "stop", "sb"]],
+    "restart": [["{{ams}}", "restart", "xr"], ["{{ams}}", "restart", "sb"]],
+    "uninstall": {"cmd": [["{{ams}}", "nodes-remove", "--yes"]], "confirm": "nodes", "label": "卸载节点"}
+  },
+  "logs": [
+    {"label": "Xray", "path": "/var/log/ams/xr.log"},
+    {"label": "Sing-box", "path": "/var/log/ams/sb.log"}
+  ]
+}

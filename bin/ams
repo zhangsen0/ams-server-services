@@ -478,6 +478,95 @@ cmd_uninstall() {
     fi
 }
 
+# ---------------------------------------------------------------- 组件卸载
+# 面板「组件」页调用；一律要求显式 --yes，避免误触
+require_yes() {
+    [[ "${1:-}" == "--yes" ]] || die "该操作会停止服务并删除数据，需追加 --yes 确认"
+}
+
+# 把 nodes.env 里的键置空（保留其余键与文件权限）
+conf_unset() {
+    [[ -f "$CONF" ]] || return 0
+    python3 - "$CONF" "$@" <<'PY'
+import os, re, sys
+path, keys = sys.argv[1], set(sys.argv[2:])
+tmp = path + ".tmp"
+with open(path, encoding="utf-8", errors="replace") as src, open(tmp, "w", encoding="utf-8") as dst:
+    for line in src:
+        m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=", line)
+        dst.write("%s=''\n" % m.group(1) if (m and m.group(1) in keys) else line)
+os.replace(tmp, path)
+os.chmod(path, 0o600)
+PY
+}
+
+cmd_nodes_remove() {
+    need_root
+    require_yes "${1:-}"
+    [[ -f "$VENDOR" ]] || die "找不到 argosbx：$VENDOR"
+    local u
+    for u in xr sb argo; do cmd_service stop "$u" >/dev/null 2>&1 || true; done
+    # argosbx del：停内核、disable 单元、清 crontab/bashrc 与 $AGS_HOME
+    if ! ( cd "$AGS_HOME" 2>/dev/null || cd /root; bash "$VENDOR" del ); then
+        warn "argosbx del 返回非零，继续清理本地配置"
+    fi
+    rm -f "$CONF"
+    log "已卸载全部节点（Xray / Sing-box / Argo），面板保留"
+}
+
+cmd_argo_remove() {
+    need_root
+    require_yes "${1:-}"
+    cmd_service stop argo >/dev/null 2>&1 || true
+    if has_systemd; then
+        systemctl disable argo >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/argo.service
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    rm -f "$AGS_HOME/cloudflared" "$AGS_HOME/sbargotoken.log" \
+          "$AGS_HOME/argoport.log" "$AGS_HOME/argo.log" "$AGS_HOME/cftupr.log"
+    conf_unset AMS_ARGO AMS_ARGO_DOMAIN AMS_ARGO_TOKEN
+    load_conf
+    local protocols="${AMS_PROTOCOLS:-}"
+    if [[ -n "$protocols" ]]; then
+        log "按现有节点重建配置以移除 Argo 隧道…"
+        cmd_apply --protocols "$protocols" --no-argo
+    else
+        log "未安装节点，仅清除 Argo 配置与二进制"
+    fi
+    log "Argo 隧道已卸载"
+}
+
+cmd_warp_remove() {
+    need_root
+    require_yes "${1:-}"
+    load_conf
+    local protocols="${AMS_PROTOCOLS:-}"
+    [[ -z "${AMS_WARP:-}" ]] && log "配置中未启用 WARP，仍将重建以确保出站干净"
+    conf_unset AMS_WARP
+    if [[ -n "$protocols" ]]; then
+        log "按现有节点重建配置以移除 WARP 出站…"
+        cmd_apply --protocols "$protocols" --no-warp
+    else
+        log "未安装节点，仅清除 WARP 配置"
+    fi
+    log "WARP 出站已卸载"
+}
+
+cmd_easytier_remove() {
+    need_root
+    require_yes "${1:-}"
+    has_systemd && systemctl disable --now et etmgr >/dev/null 2>&1 || true
+    [[ -x "$ET_HOME/etctl" ]] && "$ET_HOME/etctl" stop >/dev/null 2>&1 || true
+    pkill -f "$ET_HOME/bin/easytier[-]core" 2>/dev/null || true
+    pkill -f 'etmg[r]\.py' 2>/dev/null || true
+    rm -f /etc/systemd/system/et.service /etc/systemd/system/etmgr.service /usr/local/bin/etctl
+    has_systemd && systemctl daemon-reload >/dev/null 2>&1 || true
+    rm -rf "$ET_HOME/bin" "$ET_HOME/data" "$ET_HOME/logs" "$ET_HOME/etmgr.json"
+    rm -f "$ET_ENV_FILE"
+    log "已卸载 EasyTier 中继（脚本保留，可随时在面板重装）"
+}
+
 cmd_version() {
     echo "ams $(cat "$PREFIX/VERSION" 2>/dev/null || echo unknown)"
     echo "argosbx vendored: $(grep -m1 '当前版本' "$VENDOR" 2>/dev/null | sed 's/.*：//; s/"//g')"
@@ -532,6 +621,10 @@ usage() {
   sub       输出订阅地址
   easytier-install [--et-port N] [--etmgr-port N]
             安装/更新 EasyTier 中继（core + etmgr），供面板 EasyTier 页使用
+  nodes-remove --yes        卸载全部节点（Xray/Sing-box/Argo），保留面板
+  argo-remove --yes         卸载 Argo 隧道（删 cloudflared 并按现有节点重建）
+  warp-remove --yes         移除 WARP 出站（重建节点配置）
+  easytier-remove --yes     卸载 EasyTier 中继（保留管理脚本）
   uninstall [--purge]
   version
 EOF
@@ -557,6 +650,10 @@ main() {
                 esac
             done
             cmd_easytier_install "$et_port" "$etmgr_port" ;;
+        nodes-remove)    cmd_nodes_remove "${1:-}" ;;
+        argo-remove)     cmd_argo_remove "${1:-}" ;;
+        warp-remove)     cmd_warp_remove "${1:-}" ;;
+        easytier-remove) cmd_easytier_remove "${1:-}" ;;
         uninstall)  cmd_uninstall "${1:-}" ;;
         version)    cmd_version ;;
         ""|-h|--help|help) usage ;;
