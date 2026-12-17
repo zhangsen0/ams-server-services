@@ -1,7 +1,7 @@
 {
   "id": "ddns",
   "name": "Cloudflare DDNS",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "category": "network",
   "description": "定时把本机公网 IP 同步到 Cloudflare DNS 记录，适合家宽/动态 IP",
   "capabilities": [
@@ -40,16 +40,18 @@
       },
       {
         "key": "zone",
-        "label": "Zone ID",
+        "label": "Zone",
         "type": "text",
-        "required": true
+        "required": true,
+        "hint": "填域名或 Zone ID 均可"
       },
       {
         "key": "record",
         "label": "记录名",
         "type": "text",
         "required": true,
-        "placeholder": "home.example.com"
+        "placeholder": "home.example.com",
+        "hint": "完整域名，如 altare.520215.xyz"
       },
       {
         "key": "type",
@@ -108,15 +110,17 @@
       },
       {
         "key": "zone",
-        "label": "Zone ID",
+        "label": "Zone",
         "type": "text",
-        "required": true
+        "required": true,
+        "hint": "填域名或 Zone ID 均可"
       },
       {
         "key": "record",
         "label": "记录名",
         "type": "text",
-        "required": true
+        "required": true,
+        "hint": "完整域名，如 altare.520215.xyz"
       },
       {
         "key": "type",
