@@ -21,7 +21,8 @@ trap cleanup EXIT
 mkdir -p "$TMP/home" "$TMP/conf" "$TMP/log" "$TMP/prefix" "$TMP/conf/plugins"
 cp -a "$SRC/plugins" "$TMP/prefix/plugins"
 cp -a "$SRC/VERSION" "$TMP/prefix/VERSION"
-printf "AMS_PROTOCOLS=''\nAMS_PORTS=''\n" > "$TMP/conf/nodes.env"
+cp -a "$SRC/lib" "$TMP/prefix/lib"
+printf "AMS_PROTOCOLS='hypt'\nAMS_PORTS='hypt=25683'\nAMS_NAME=''\nAMS_ARGO=''\nAMS_WARP=''\n" > "$TMP/conf/nodes.env"
 
 cat > "$TMP/panel.env" <<EOF
 PANEL_BIND=127.0.0.1
@@ -150,6 +151,21 @@ code=$(post_api /api/plugin/settings '{"name":"bbr","values":{"cong":"nope"}}')
 [[ "$code" == "400" ]] && echo "ok   非法 settings 取值被拒（400）" || { echo "FAIL 非法取值未拒（$code）"; fail=1; }
 code=$(post_api /api/plugin/settings '{"name":"nodes","values":{}}')
 [[ "$code" == "400" ]] && echo "ok   无 settings 声明的插件被拒（400）" || { echo "FAIL 无 settings 未拒（$code）"; fail=1; }
+
+# 节点插件参数编辑：kind=apply，表单复用安装表单，保存即重建
+nsk=$(api_get "/api/plugin/settings?id=nodes" | json "str(d.get('kind'))+'|'+','.join(f['key'] for f in d['form'])+'|'+str('protocols' in d['values'])")
+[[ "$nsk" == "apply|protocols,uuid,name,argo,argo_domain,argo_token,warp|True" ]] \
+    && echo "ok   nodes 参数表单（kind=apply + 安装表单复用）" \
+    || { echo "FAIL nodes 参数表单：$nsk"; fail=1; }
+code=$(post_api /api/plugin/settings '{"name":"nodes","values":{"protocols":[],"ports":{}}}')
+[[ "$code" == "400" ]] && echo "ok   nodes 参数保存缺协议被拒（400）" || { echo "FAIL nodes 缺协议未拒（$code）"; fail=1; }
+code=$(post_api /api/plugin/settings '{"name":"nodes","values":{"protocols":["hypt"],"ports":{"hypt":25690},"uuid":"","name":"","argo":"","argo_domain":"","argo_token":"","warp":""}}')
+post_kind=$(json "str(d.get('job_source'))" < "$TMP/body")
+if [[ "$code" == "200" && "$post_kind" == "apply" ]]; then
+    echo "ok   nodes 参数保存触发重建（job_source=apply）"
+else
+    echo "FAIL nodes 参数保存（$code / $post_kind）$(head -c 160 "$TMP/body")"; fail=1
+fi
 
 # settings 必填：ddns 的 zone/record 为空时必须在保存阶段 400，而不是跑脚本后退出码 1
 printf "P_TOKEN='tok'\nP_ZONE=''\nP_RECORD=''\nP_EVERY='5'\n" > "$TMP/conf/plugins/ddns.env"

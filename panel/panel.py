@@ -738,8 +738,19 @@ def _psettings_spec(man):
     return spec if isinstance(spec, dict) else {}
 
 
-def _psettings_form(man):
-    return [f for f in (_psettings_spec(man).get("form") or []) if isinstance(f, dict) and f.get("key")]
+def _psettings_form(man, mans=None):
+    spec = _psettings_spec(man)
+    form = [f for f in (spec.get("form") or []) if isinstance(f, dict) and f.get("key")]
+    if form:
+        return form
+    # form_ref: "install" 复用本插件安装表单，或指向另一个插件的安装表单
+    ref = str(spec.get("form_ref") or "")
+    if not ref:
+        return []
+    src = man if ref == "install" else (mans or {}).get(ref)
+    if src is None:
+        return []
+    return [f for f in ((src.get("install") or {}).get("form") or []) if isinstance(f, dict) and f.get("key")]
 
 
 def _psettings_env_key(field):
@@ -792,14 +803,45 @@ def _env_write(path, data):
     os.chmod(path, 0o600)
 
 
+def _apply_settings_values(conf, form):
+    """节点类插件的参数回填：协议/端口/名称/argo/warp 全部来自 nodes.env。"""
+    protos = [x for x in (conf.get("AMS_PROTOCOLS") or "").split() if x]
+    ports = {p["key"]: p["port"] for p in _ports_pairs(conf.get("AMS_PORTS"))}
+    vals = {
+        "protocols": protos,
+        "ports": ports,
+        "uuid": conf.get("AMS_UUID") or read_text(os.path.join(AGS_HOME, "uuid"), 80).strip(),
+        "name": conf.get("AMS_NAME") or "",
+        "argo": conf.get("AMS_ARGO") or "",
+        "argo_domain": conf.get("AMS_ARGO_DOMAIN") or "",
+        "argo_token": "",          # 密码不回显，留空=保持原值
+        "warp": conf.get("AMS_WARP") or "",
+    }
+    out = {}
+    for field in form:
+        key = str(field.get("key") or "")
+        if not key:
+            continue
+        if key == "source":
+            continue
+        out[key] = vals.get(key, field.get("default", ""))
+    return out
+
+
 def plugin_settings_state(pid):
     mans = load_plugins(force=True)
     man = mans.get(pid)
     if man is None:
         raise ValueError("未知插件")
-    form = _psettings_form(man)
+    spec = _psettings_spec(man)
+    form = _psettings_form(man, mans)
     if not form:
         raise ValueError("该插件没有声明可配置项")
+    if spec.get("kind") == "apply":
+        return {"id": pid, "name": man.get("name") or pid, "form": form,
+                "values": _apply_settings_values(read_conf(), form),
+                "hint": spec.get("hint") or "",
+                "file": "", "kind": "apply", "reload": True}
     values = _env_parse(read_text(_psettings_path(man), 64 * 1024))
     out_form, out_vals = [], {}
     for field in form:
@@ -816,6 +858,28 @@ def plugin_settings_state(pid):
             "file": _psettings_path(man), "reload": bool(_psettings_spec(man).get("reload"))}
 
 
+def _apply_settings_save(man, raw, form):
+    conf = read_conf()
+    protos = raw.get("protocols")
+    if not isinstance(protos, list) or not protos:
+        raise ValueError("至少选择一个节点")
+    protos = [str(x) for x in protos]
+    ports = raw.get("ports") if isinstance(raw.get("ports"), dict) else {}
+    data = dict(_form_validate(form, raw))
+    data["protocols"] = protos
+    data["ports"] = ports
+    # 密码框留空 = 沿用已保存的 Argo Token / 域名，避免只改端口却把隧道关掉
+    if not str(data.get("argo_token") or "").strip():
+        data["argo_token"] = conf.get("AMS_ARGO_TOKEN") or ""
+    if not str(data.get("argo_domain") or "").strip():
+        data["argo_domain"] = conf.get("AMS_ARGO_DOMAIN") or ""
+    payload = _apply_payload(data)
+    start_apply(payload)
+    return {"ok": True, "kind": "apply", "message": "参数已保存，正在重建节点",
+            "job_source": "apply", "job": job_state(),
+            "output": "参数已保存，正在按新参数重建节点（会短暂中断）"}
+
+
 def plugin_settings_save(pid, values):
     mans = load_plugins(force=True)
     man = mans.get(pid)
@@ -827,6 +891,10 @@ def plugin_settings_save(pid, values):
     if not _state_of(man)["installed"]:
         raise ValueError("插件尚未安装，参数请走安装向导")
     raw = values if isinstance(values, dict) else {}
+
+    # 节点类插件：参数即「重建配置」，保存后跑一次 apply（后台 job）
+    if _psettings_spec(man).get("kind") == "apply":
+        return _apply_settings_save(man, raw, form)
     # 密码留空表示「保持原值」：既不做 required 校验，也不写回空值
     eff = {}
     eff_form = []
@@ -1399,6 +1467,28 @@ def _subst_values(tokens, data):
     return out
 
 
+def _apply_payload(data):
+    """把表单值整理成 start_apply 的载荷（安装向导与参数编辑共用）。"""
+    payload = {
+        "protocols": data.get("protocols") or [],
+        "ports": data.get("ports") or {},
+        "uuid": data.get("uuid") or "",
+        "name": data.get("name") or "",
+        "argo": data.get("argo") or "",
+        "argo_domain": data.get("argo_domain") or "",
+        "argo_token": data.get("argo_token") or "",
+        "warp": data.get("warp") or "",
+    }
+    src = str(data.get("source") or "").strip()
+    if src:
+        _check_source(src)
+        payload["source"] = src
+    if not payload["argo"]:
+        payload["argo_domain"] = ""
+        payload["argo_token"] = ""
+    return payload
+
+
 def plugin_install(pid, values):
     mans = load_plugins(force=True)
     man = mans.get(pid)
@@ -1420,24 +1510,7 @@ def plugin_install(pid, values):
     data.update(values or {})
 
     if kind == "apply":
-        payload = {
-            "protocols": data.get("protocols") or [],
-            "ports": data.get("ports") or {},
-            "uuid": data.get("uuid") or "",
-            "name": data.get("name") or "",
-            "argo": data.get("argo") or "",
-            "argo_domain": data.get("argo_domain") or "",
-            "argo_token": data.get("argo_token") or "",
-            "warp": data.get("warp") or "",
-        }
-        src = str(data.get("source") or "").strip()
-        if src:
-            _check_source(src)
-            payload["source"] = src
-        if not payload["argo"]:
-            payload["argo_domain"] = ""
-            payload["argo_token"] = ""
-        start_apply(payload)
+        start_apply(_apply_payload(data))
         return {"ok": True, "kind": kind, "message": "部署任务已启动",
                 "job_source": "apply", "job": job_state(),
                 "output": "部署任务已启动，日志见下方"}
@@ -2146,8 +2219,13 @@ class Handler(BaseHTTPRequestHandler):
         host = public_host(self)
         base = f"{scheme(self)}://{host}/sub/{SUB_TOKEN}"
         conf = read_conf()
+        try:
+            updated = int(os.path.getmtime(os.path.join(AGS_HOME, "jhsub.txt")))
+        except OSError:
+            updated = 0
         return {
             "uuid": uuid,
+            "updated": updated,
             "name": conf.get("AMS_NAME", ""),
             "links": links[:200],
             "subs": {
@@ -2274,7 +2352,13 @@ class Handler(BaseHTTPRequestHandler):
         if not data:
             self.send_text(404, "not ready")
             return
-        self.send_text(200, data, ctype)
+        # 订阅必须每次现取：任何中间层缓存都会让客户端一直拿到旧节点
+        self.send_text(200, data, ctype, {
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "Vary": "*",
+        })
 
 
 # ---------------------------------------------------------------- pages
@@ -2832,7 +2916,7 @@ document.getElementById("pluginLogSel").onchange=loadPluginLog;
 document.getElementById("pluginLogLines").onchange=loadPluginLog;
 
 // ---- 插件参数（settings）：渲染/保存都走通用表单
-let PSETTINGS={pid:"",ctl:null};
+let PSETTINGS={pid:"",ctl:null,kind:""};
 async function openPluginSettings(pid){
   const out=document.getElementById("psettingsOut");
   out.textContent="-";
@@ -2841,7 +2925,10 @@ async function openPluginSettings(pid){
     PSETTINGS.pid=pid;
     document.getElementById("psettingsTitle").textContent="参数 · "+d.name;
     document.getElementById("psettingsHint").textContent=d.hint||"参数保存到插件自己的 env 文件（600），保存后按插件声明自动重载。";
-    PSETTINGS.ctl=renderForm(document.getElementById("psettingsForm"),d.form,d.values,{});
+    PSETTINGS.kind=d.kind||"";
+    PSETTINGS.ctl=renderForm(document.getElementById("psettingsForm"),d.form,d.values,{
+      custom:(f,host,state,refresh)=>renderInstallProtos(host,state,refresh)
+    });
     document.getElementById("psettingsMeta").textContent=d.file||"";
     document.getElementById("psettingsForm").dataset.pid=pid;
     setTab("psettings");
@@ -2852,12 +2939,21 @@ document.getElementById("psettingsSave").onclick=async()=>{
   const out=document.getElementById("psettingsOut");
   const miss=formMissing(PSETTINGS.ctl,{skipPassword:true});
   if(miss){out.textContent="请先填写："+miss;toast("请先填写："+miss);return;}
+  const vals=PSETTINGS.ctl.values();
+  if(PSETTINGS.kind==="apply"){
+    const protocols=[],ports={};
+    document.querySelectorAll("#psettingsForm [data-key]").forEach(c=>{if(c.checked)protocols.push(c.dataset.key);});
+    if(!protocols.length){out.textContent="至少选择一个节点";toast("至少选择一个节点");return;}
+    protocols.forEach(k=>{const el=document.querySelector(`#psettingsForm input[data-port="${k}"]`);ports[k]=el?el.value:"";});
+    vals.protocols=protocols;vals.ports=ports;
+  }
   out.textContent="保存中…";
   try{
-    const r=await api("/api/plugin/settings",{method:"POST",body:{name:PSETTINGS.pid,values:PSETTINGS.ctl.values()}});
+    const r=await api("/api/plugin/settings",{method:"POST",body:{name:PSETTINGS.pid,values:vals}});
     out.textContent=r.output||"已保存";
     if(r.items)renderPlugins({items:r.items});
-    toast(r.ok?"参数已保存":"保存失败，见输出");
+    if(r.job_source==="apply")startInstallJobPoll("/api/job","psettingsOut");
+    toast(r.ok?(r.kind==="apply"?"正在重建节点":"参数已保存"):"保存失败，见输出");
   }catch(e){out.textContent="保存失败："+e.message;toast("保存失败："+e.message);}
 };
 document.getElementById("psettingsBack").onclick=()=>{loadPlugins();setTab("plugins");};
@@ -2924,7 +3020,9 @@ async function svcAction(name,action){
 async function loadNodes(){
   try{
     const d=await api("/api/nodes");
-    $("#nodeMeta").textContent=d.uuid?("UUID "+d.uuid+(d.name?" · 前缀 "+d.name:"")):"尚未部署";
+    const stamp=d.updated?new Date(d.updated*1000).toLocaleString():"未知";
+    $("#nodeMeta").textContent=(d.uuid?("UUID "+d.uuid+(d.name?" · 前缀 "+d.name:"")):"尚未部署")
+      +(d.updated?" · 订阅生成于 "+stamp+"（客户端显示旧节点请强制更新订阅）":"");
     const subs=[
       ["Clash / mihomo",d.subs.clash,d.files.clash],
       ["Sing-box",d.subs.singbox,d.files.singbox],
@@ -3002,16 +3100,17 @@ function openInstall(pid){
   setTab("install");
   document.querySelectorAll("nav a").forEach(a=>a.classList.remove("on"));
 }
-function startInstallJobPoll(path){
+function startInstallJobPoll(path,targetId){
   if(INSTALL.timer)clearInterval(INSTALL.timer);
+  const box=()=>document.getElementById(targetId||"installLog");
   const tick=async()=>{
     let j;try{j=await api(path);}catch(e){return;}
-    document.getElementById("installLog").textContent=j.log||"等待输出…";
+    if(box())box().textContent=j.log||"等待输出…";
     if(!j.running){
       clearInterval(INSTALL.timer);INSTALL.timer=null;
-      toast(j.exit===0?"安装完成":"安装失败，退出码 "+j.exit);
+      toast(j.exit===0?"完成":"失败，退出码 "+j.exit);
       await loadPlugins();loadStatus();
-      if(j.exit===0)setTab("plugins");
+      if(j.exit===0&&!targetId)setTab("plugins");
     }
   };
   INSTALL.timer=setInterval(tick,1200);

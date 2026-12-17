@@ -1,7 +1,7 @@
 {
   "id": "nodes",
   "name": "节点内核",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "category": "network",
   "description": "Xray / Sing-box 节点，支持 VLESS、VMess、Hysteria2、TUIC 等协议",
   "provides": [
@@ -188,5 +188,10 @@
     "Xray / Sing-box 双内核",
     "订阅与分享链接"
   ],
-  "conflicts": []
+  "conflicts": [],
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "hint": "改动会在保存后按新参数重建节点（约 20-40 秒，会短暂中断）。UUID 留空沿用原值，隧道 Token 留空沿用已保存的。"
+  }
 }

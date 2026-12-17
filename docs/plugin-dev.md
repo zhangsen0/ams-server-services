@@ -1,4 +1,4 @@
-# 插件开发手册（AMS 1.7.8+）
+# 插件开发手册（AMS 1.7.9+）
 
 面向要给 AMS 面板加功能的人。读完能写出一个**能被面板安装、启停、改参数、看日志、卸载**的插件，
 并且知道怎么自测、怎么验收。
@@ -302,6 +302,25 @@ env_save "$ENVF" P_PORT "$port" P_TOKEN "$(kv token)"
 - 保存时按 `P_<KEY>` **原子写**到 `settings.file`，权限 600，未提交的键原样保留；
 - password 留空 = 不修改；保存后按 `reload` 执行一次，输出里出现的密码替换为 `****`；
 - 字段类型、校验、`show_if` 与安装表单完全一致（同一个渲染器）。
+
+### 7.1 `kind: "apply"`：节点类插件复用安装表单
+
+节点内核这种「参数即整套部署配置」的插件，不需要单独的 `form`/`file`，直接复用安装表单，
+保存后按新参数跑一次部署任务（后台 job，约 20-40 秒，会短暂中断）：
+
+```json
+"settings": {
+  "kind": "apply",
+  "form_ref": "install",
+  "hint": "保存后按新参数重建节点"
+}
+```
+
+- `form_ref: "install"` = 复用本插件 `install.form`；也可以写别的插件 id 复用其安装表单；
+- `GET /api/plugin/settings?id=nodes` 的值从 `/etc/ams/nodes.env` 回填（协议/端口/名称/argo/warp），
+  `password` 恒为空，保存时留空沿用已保存值；
+- 保存接口直接返回 `job_source: "apply"`，前端自动轮询 `/api/job` 展示日志；
+- 至少选一个协议，端口由 `start_apply` 统一校验（1-65535、不可重复）。
 
 ---
 

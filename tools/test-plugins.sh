@@ -23,6 +23,7 @@ fail=0
 bad() { echo "FAIL $*"; fail=1; }
 
 mapfile -t IDS < <(cd "$SRC/plugins" && ls -d */ | sed 's:/$::' | grep -v '^_' | sort)
+mans_all=" ${IDS[*]} "
 [[ "${#IDS[@]}" -eq 20 ]] && echo "ok   插件数量 20" || bad "插件数量 ${#IDS[@]}（期望 20）"
 
 for pid in "${IDS[@]}"; do
@@ -65,11 +66,21 @@ if inst.get("kind") == "cmd":
                 errs.append("cmd 变量格式异常：%s" % tok)
 st = m.get("settings") or {}
 if st:
-    if not st.get("form"):
+    # kind=apply（节点类）：表单复用安装表单，保存后由面板跑一次 apply，不需要 env 文件
+    if st.get("kind") == "apply":
+        ref = st.get("form_ref") or ""
+        if not ref and not st.get("form"):
+            errs.append("settings.kind=apply 需要 form 或 form_ref")
+        if ref and ref != "install" and ref not in mans_all:
+            errs.append("settings.form_ref 指向不存在的插件：%s" % ref)
+        if "form" in st and not st.get("form"):
+            errs.append("settings.form 为空")
+        st = {}
+    elif not st.get("form"):
         errs.append("settings 缺 form")
-    if not st.get("file"):
+    if st and not st.get("file"):
         errs.append("settings 缺 file")
-    else:
+    elif st:
         body = open(path.replace("plugin.json", "run.sh"), encoding="utf-8").read()
         for f in st["form"]:
             key = "P_" + str(f.get("key", "")).upper()
