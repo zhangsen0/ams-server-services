@@ -254,54 +254,35 @@ plugins/
 | GET | `/api/plugin/logs?id=&i=&lines=` | 插件日志尾部 |
 | GET | `/api/plugin/settings?id=<id>` | 插件参数 schema + 当前值（密码不回显） |
 | POST | `/api/plugin/settings` | `{"name":"<id>","values":{"<key>":"<value>"}}`，保存并按 `reload` 重载 |
-| GET | `/api/market[?refresh=1]` | 合并多索引源后的市场列表（按 `arch` / `min_panel` 过滤） |
-| POST | `/api/market/install` | `{"name":"<id>"}` 下载 → 校验 sha256 → 解包到 `$PREFIX/plugins/<id>` |
 
 兼容别名：`/api/components`、`/api/component`（旧版组件接口）。
 
 ---
 
-## 8. 插件市场
+## 8. 插件市场（本地）
 
-两个层次：
+面板不联网拉索引。市场就是 `$PREFIX/plugins/` 目录本身：
 
-1. **本地市场**：扫描 `$PREFIX/plugins/`，未安装的插件自动列在「插件市场」区域，点安装走通用向导。
-2. **在线市场**：`PLUGIN_INDEX_URLS`（逗号/空格分隔，可多个源）指向 `index.json`，
-   面板合并去重后按 `arch` 与 `min_panel` 过滤；同一 id 以先出现的源为准。
+- 仓库内置 20 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
+- 未安装的插件自动列在「插件市场」区域，点「安装」走通用向导；
+- 自己写插件只要把目录放进去（`plugins/<id>/plugin.json` + 可选 `run.sh`），刷新页面即可出现；
+- 卸载只清服务/配置，不删插件目录，随时可重装。
 
-索引格式（`tools/gen-market.sh` 生成）：
+手工放进服务器的两种方式：
 
-```json
-{
-  "schema": 1,
-  "plugins": [
-    {
-      "id": "bbr",
-      "name": "内核网络调优",
-      "version": "1.0.0",
-      "category": "system",
-      "description": "开启 BBR 与 fq 队列",
-      "capabilities": ["BBR 拥塞控制"],
-      "requires": [],
-      "conflicts": [],
-      "arch": ["any"],
-      "min_panel": "1.7.0",
-      "url": "plugins/bbr-1.0.0.tar.gz",
-      "sha256": "…64 位十六进制…",
-      "size": 1699
-    }
-  ]
-}
+```bash
+# 方式一：随仓库安装（推荐）
+git clone https://github.com/zhangsen0/ams-server-services.git
+cd ams-server-services && bash install.sh --yes
+
+# 方式二：只补一个插件
+scp -r my-plugin/ root@host:/opt/ams/plugins/my-plugin/
+chmod 0755 /opt/ams/plugins/my-plugin/*.sh
+# 面板「插件」页刷新即可看到
 ```
 
-安装流程与约束：
-
-- 只接受 `http(s)` 包地址；https 索引下拒绝明文 http 包。
-- **必须**有 `sha256`，下载后逐字节校验，不匹配直接 400，不解包。
-- 解包前检查成员路径（拒绝绝对路径与 `..`）、只允许普通文件/目录。
-- 包内 `plugin.json` 的 `id` 必须与索引条目一致。
-- 不执行未校验的第三方脚本；装完只出现在插件列表里，仍需手动点安装并确认能力。
-- `arch` 缺省为 `any`；`x86_64` / `aarch64` 分别匹配 `amd64` / `arm64`。
+插件开发（目录结构、字段全表、运行时库、调试与验收步骤）见
+[插件开发手册](plugin-dev.md)。
 
 ---
 

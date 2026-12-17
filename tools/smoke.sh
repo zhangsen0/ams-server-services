@@ -7,16 +7,13 @@ set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
 PORT="${SMOKE_PORT:-18997}"
-MKPORT=$((PORT + 1))
 PASS="smokepass123"
 SALT="$(date +%s | sha256sum | cut -c1-16)"
 HASH="sha256\$${SALT}\$$(printf '%s%s' "$SALT" "$PASS" | sha256sum | cut -d' ' -f1)"
 PID=""
-MKPID=""
 
 cleanup() {
     [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true
-    [[ -n "$MKPID" ]] && kill "$MKPID" 2>/dev/null || true
     rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -25,22 +22,6 @@ mkdir -p "$TMP/home" "$TMP/conf" "$TMP/log" "$TMP/prefix" "$TMP/conf/plugins"
 cp -a "$SRC/plugins" "$TMP/prefix/plugins"
 cp -a "$SRC/VERSION" "$TMP/prefix/VERSION"
 printf "AMS_PROTOCOLS=''\nAMS_PORTS=''\n" > "$TMP/conf/nodes.env"
-
-# ---- 插件市场：本地静态站 + 一条故意写错 sha256 的条目（用于校验失败用例）
-bash "$SRC/tools/gen-market.sh" >/dev/null
-cp -a "$SRC/market" "$TMP/market"
-python3 - "$TMP/market/index.json" <<'PY'
-import json, sys
-p = sys.argv[1]
-d = json.load(open(p, encoding="utf-8"))
-src = next(x for x in d["plugins"] if x["id"] == "bbr")
-evil = dict(src)
-evil.update({"id": "evil", "name": "篡改包", "sha256": "0" * 64})
-d["plugins"].append(evil)
-json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
-PY
-( cd "$TMP/market" && exec python3 -m http.server "$MKPORT" --bind 127.0.0.1 >/dev/null 2>&1 ) &
-MKPID=$!
 
 cat > "$TMP/panel.env" <<EOF
 PANEL_BIND=127.0.0.1
@@ -54,7 +35,6 @@ AMS_HOME=$TMP/home
 AMS_CONF=$TMP/conf/nodes.env
 AMS_SOURCES_ENV=$TMP/sources.env
 AMS_PLUGIN_ENV_DIR=$TMP/conf/plugins
-PLUGIN_INDEX_URLS=http://127.0.0.1:$MKPORT/index.json
 EOF
 
 AMS_PREFIX="$TMP/prefix" AMS_PANEL_ENV="$TMP/panel.env" python3 "$SRC/panel/panel.py" > "$TMP/panel.log" 2>&1 &
@@ -84,11 +64,12 @@ check() {
 for path in /api/status /api/settings /api/sources /api/services /api/plugins /api/nodes \
             "/api/logs?name=panel&lines=2" /api/job /api/relay /api/relay/detail \
             /api/relay/config /api/relay/health "/api/plugin/logs?id=argo&i=0&lines=2" \
-            /api/market "/api/plugin/settings?id=cf-tunnel"; do
+            "/api/plugin/settings?id=cf-tunnel"; do
     check "$path"
 done
 check "/api/logs?name=nope" 400
 check "/api/plugin/logs?id=nope" 400
+check "/api/market" 404
 
 # ---- 内核源：读写配置 + 非法输入拒绝 ----
 json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)" 2>/dev/null || echo ERR; }
@@ -165,30 +146,6 @@ code=$(post_api /api/plugin/settings '{"name":"bbr","values":{"cong":"nope"}}')
 [[ "$code" == "400" ]] && echo "ok   非法 settings 取值被拒（400）" || { echo "FAIL 非法取值未拒（$code）"; fail=1; }
 code=$(post_api /api/plugin/settings '{"name":"nodes","values":{}}')
 [[ "$code" == "400" ]] && echo "ok   无 settings 声明的插件被拒（400）" || { echo "FAIL 无 settings 未拒（$code）"; fail=1; }
-
-# ---- 插件市场：索引 + sha256 校验 + 安装 ----
-mk_count=$(api_get /api/market | json "len(d['items'])")
-[[ "${mk_count:-0}" -ge 20 ]] && echo "ok   市场索引条目 $mk_count" || { echo "FAIL 市场条目 $mk_count"; fail=1; }
-mk_err=$(api_get /api/market | json "len(d.get('errors') or [])")
-[[ "$mk_err" == "0" ]] && echo "ok   市场索引无错误" || { echo "FAIL 市场索引错误 $mk_err"; fail=1; }
-mk_caps=$(api_get /api/market | json "len([m for m in d['items'] if m['id']=='cf-tunnel'][0]['capabilities'])")
-[[ "${mk_caps:-0}" -ge 3 ]] && echo "ok   市场条目带 capabilities" || { echo "FAIL 市场条目缺 capabilities"; fail=1; }
-
-rm -rf "$TMP/prefix/plugins/bbr"
-code=$(post_api /api/market/install '{"name":"bbr"}')
-if [[ "$code" == "200" ]] && [[ -f "$TMP/prefix/plugins/bbr/plugin.json" ]]; then
-    echo "ok   市场安装成功（下载 + sha256 + 解包）"
-else
-    echo "FAIL 市场安装（$code）$(head -c 160 "$TMP/body")"; fail=1
-fi
-code=$(post_api /api/market/install '{"name":"evil"}')
-if [[ "$code" == "400" ]] && grep -q "sha256" "$TMP/body"; then
-    echo "ok   篡改包 sha256 校验失败被拒（400）"
-else
-    echo "FAIL 篡改包未被拒（$code）$(head -c 160 "$TMP/body")"; fail=1
-fi
-code=$(post_api /api/market/install '{"name":"nope"}')
-[[ "$code" == "400" ]] && echo "ok   市场未知插件被拒（400）" || { echo "FAIL 市场未知插件未拒（$code）"; fail=1; }
 
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"

@@ -9,7 +9,7 @@
 128M 小鸡建议只开 2 个协议（vlpt + hypt ≈ 93MB）
 ```
 
-当前版本 `1.6.1`。
+当前版本 `1.7.1`。
 
 ---
 
@@ -19,6 +19,8 @@
 - [二、快速开始](#二快速开始)
 - [三、内核源（可插拔）](#三内核源可插拔)
 - [四、插件体系](#四插件体系)
+  - [Cloudflare 隧道组网](#cloudflare-隧道组网cf-tunnel)
+  - [插件开发手册](docs/plugin-dev.md)
 - [五、管理面板](#五管理面板)
 - [六、协议与端口](#六协议与端口)
 - [七、测试](#七测试)
@@ -172,10 +174,10 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 
 - 面板只执行清单里的**固定 argv**，不拼 shell；日志路径 realpath 后必须落在 `/var/log/ams`、`/etc/ams`、`$PREFIX` 内。
 - 安装表单由面板统一渲染（`form` / `form_ref` / `preset`），插件作者不写前端。
-- 「插件市场」两层：本地目录即市场；`PLUGIN_INDEX_URLS` 可配多个在线索引，安装前校验 `sha256`、按 `arch` / `min_panel` 过滤，拒绝路径穿越与未校验包。
-- 在线索引由 `tools/gen-market.sh` 生成（`market/index.json` + `market/plugins/*.tar.gz`），可托管在任意静态地址。
+- 「插件市场」就是本地 `plugins/` 目录：未安装的内置插件自动列出，点安装走统一向导；自己写的插件放进去即可出现（不联网拉索引）。
+- 插件怎么写、怎么调试、怎么验收：见 [插件开发手册](docs/plugin-dev.md)。
 
-接口：`GET /api/plugins`、`POST /api/plugin`、`GET /api/plugin/settings`、`POST /api/plugin/settings`、`GET /api/market`、`POST /api/market/install`、`GET /api/plugin/logs?id=&i=&lines=`。
+接口：`GET /api/plugins`、`POST /api/plugin`、`GET /api/plugin/settings`、`POST /api/plugin/settings`、`GET /api/plugin/logs?id=&i=&lines=`。
 
 ### Cloudflare 隧道组网（`cf-tunnel`）
 
@@ -188,7 +190,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 
 公网域名映射（`domain` + `local`）在 Zero Trust 控制台指向本隧道即可，面板只负责隧道本身与路由下发。
 
-完整规范（占位符、探测类型、表单类型、日志白名单）见 [docs/plugins.md](docs/plugins.md)。
+完整规范（占位符、探测类型、表单类型、日志白名单）见 [docs/plugins.md](docs/plugins.md)；从零写一个插件见 [插件开发手册](docs/plugin-dev.md)。
 
 ---
 

@@ -25,10 +25,6 @@ bad() { echo "FAIL $*"; fail=1; }
 mapfile -t IDS < <(cd "$SRC/plugins" && ls -d */ | sed 's:/$::' | grep -v '^_' | sort)
 [[ "${#IDS[@]}" -eq 20 ]] && echo "ok   插件数量 20" || bad "插件数量 ${#IDS[@]}（期望 20）"
 
-mk_ids=$(python3 -c "import json;d=json.load(open('$SRC/market/index.json'));print(' '.join(sorted(x['id'] for x in d['plugins'])))")
-[[ "$mk_ids" == "$(printf '%s\n' "${IDS[@]}" | sort | tr '\n' ' ' | sed 's/ $//')" ]] \
-    && echo "ok   市场索引与本地插件一致" || bad "市场索引与本地插件不一致"
-
 for pid in "${IDS[@]}"; do
     man="$SRC/plugins/$pid/plugin.json"
     run="$SRC/plugins/$pid/run.sh"

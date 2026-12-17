@@ -10,7 +10,6 @@ import base64
 import hashlib
 import html
 import hmac
-import io
 import json
 import os
 import re
@@ -18,11 +17,8 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
 import threading
 import time
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -556,13 +552,7 @@ def read_conf():
 #   logs     可在面板查看的日志文件
 # 规范见 docs/plugins.md
 PLUGIN_DIR = os.path.join(PREFIX, "plugins")
-PLUGIN_INDEX_URL = cfg("PLUGIN_INDEX_URL", "")
-DEFAULT_PLUGIN_INDEX = "https://raw.githubusercontent.com/zhangsen0/ams-server-services/main/market/index.json"
-PLUGIN_INDEX_URLS = [u for u in re.split(r"[,\s]+", cfg("PLUGIN_INDEX_URLS", PLUGIN_INDEX_URL).strip()) if u]
-if not PLUGIN_INDEX_URLS:
-    PLUGIN_INDEX_URLS = [DEFAULT_PLUGIN_INDEX]
 PLUGIN_ENV_DIR = cfg("AMS_PLUGIN_ENV_DIR", "/etc/ams/plugins")
-MARKET = {"at": 0.0, "items": None, "errors": []}
 SOURCES_ENV = cfg("AMS_SOURCES_ENV", "/etc/ams/sources.env")
 LOG_DIR = os.environ.get("AMS_LOG_DIR", "/var/log/ams")
 LOG_ALLOW = (LOG_DIR, PREFIX, "/etc/ams", AGS_HOME, ET_HOME)
@@ -611,27 +601,6 @@ def load_plugins(force=False):
         _PLUGINS["data"] = out
         _PLUGINS["at"] = now
         return out
-
-
-def _arch_names():
-    machine = (os.uname().machine or "").lower()
-    alias = {"x86_64": ["x86_64", "amd64"], "aarch64": ["aarch64", "arm64"]}
-    return alias.get(machine, [machine])
-
-
-def _ver_tuple(text):
-    out = []
-    for part in str(text or "").split("."):
-        hit = re.match(r"(\d+)", part.strip())
-        out.append(int(hit.group(1)) if hit else 0)
-    return tuple(out) or (0,)
-
-
-def _ver_ok(min_ver):
-    """面板版本是否满足插件要求（缺省视为满足）。"""
-    if not min_ver:
-        return True
-    return _ver_tuple(VERSION) >= _ver_tuple(min_ver)
 
 
 def _caps_of(man):
@@ -801,136 +770,6 @@ def plugin_settings_save(pid, values):
             return {"ok": False, "output": "\n".join(out), **plugin_states()}
     load_plugins(force=True)
     return {"ok": True, "output": "\n".join(out), **plugin_states()}
-
-
-# ---- 插件市场：多索引源 + sha256 校验 + arch/min_panel 过滤
-def _http_get(url, limit=8 * 1024 * 1024, timeout=10):
-    if not str(url).startswith("https://") and not str(url).startswith("http://"):
-        raise ValueError("索引与插件包只允许 http(s) 地址")
-    req = urllib.request.Request(url, headers={"User-Agent": "AMS-panel/" + VERSION})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read(limit)
-
-
-def _abs_url(raw, base):
-    raw = str(raw or "").strip()
-    if not raw:
-        return ""
-    if raw.startswith("http://") or raw.startswith("https://"):
-        return raw
-    root = base.rsplit("/", 1)[0] + "/" if "/" in base else base
-    return root + raw.lstrip("./")
-
-
-def market_index(force=False):
-    now = time.time()
-    if not force and MARKET["items"] is not None and now - MARKET["at"] < 120:
-        return MARKET
-    items, errors = {}, []
-    for url in PLUGIN_INDEX_URLS:
-        try:
-            doc = json.loads(_http_get(url, limit=512 * 1024).decode("utf-8"))
-        except Exception as exc:  # noqa: BLE001
-            errors.append("%s：%s" % (url, exc))
-            continue
-        rows = doc.get("plugins") if isinstance(doc, dict) else doc
-        for ent in rows or []:
-            if not isinstance(ent, dict) or not ent.get("id"):
-                continue
-            arch = [str(a).lower() for a in (ent.get("arch") or ["any"])]
-            if "any" not in arch and not set(arch) & set(_arch_names()):
-                continue
-            if not _ver_ok(ent.get("min_panel")):
-                continue
-            pid = str(ent["id"])
-            item = dict(ent)
-            item["source"] = "market"
-            item["index_url"] = url
-            item["url"] = _abs_url(ent.get("url") or "", url)
-            items.setdefault(pid, item)
-    MARKET.update({"at": now, "items": items, "errors": errors})
-    return MARKET
-
-
-def market_payload(force=False):
-    idx = market_index(force=force)
-    mans = load_plugins()
-    rows = []
-    for pid, ent in sorted((idx["items"] or {}).items()):
-        local = mans.get(pid)
-        rows.append({
-            "id": pid,
-            "name": ent.get("name") or pid,
-            "version": str(ent.get("version") or ""),
-            "category": ent.get("category") or "other",
-            "description": ent.get("description") or "",
-            "capabilities": [c["label"] for c in _caps_of(ent)],
-            "requires": ent.get("requires") or [],
-            "conflicts": ent.get("conflicts") or [],
-            "sha256": str(ent.get("sha256") or ""),
-            "url": ent.get("url") or "",
-            "local": bool(local),
-            "installed": bool(local and _state_of(local)["installed"]),
-            "local_version": str((local or {}).get("version") or ""),
-        })
-    return {"items": rows, "indexes": PLUGIN_INDEX_URLS,
-            "errors": idx["errors"], "arch": os.uname().machine}
-
-
-def market_install(pid):
-    idx = market_index(force=True)
-    ent = (idx["items"] or {}).get(pid)
-    if ent is None:
-        raise ValueError("市场索引里没有这个插件")
-    mans = load_plugins(force=True)
-    local = mans.get(pid)
-    if local is not None and _state_of(local)["installed"]:
-        raise ValueError("插件已安装，请先卸载")
-    url = str(ent.get("url") or "")
-    if not url.startswith(("https://", "http://")):
-        raise ValueError("插件包地址必须是 http(s)")
-    if url.startswith("http://") and str(ent.get("index_url") or "").startswith("https://"):
-        raise ValueError("https 索引下拒绝明文 http 插件包")
-    want = str(ent.get("sha256") or "").lower()
-    if not re.match(r"^[0-9a-f]{64}$", want):
-        raise ValueError("市场条目缺少合法 sha256，拒绝安装")
-    blob = _http_get(url, limit=16 * 1024 * 1024, timeout=30)
-    got = hashlib.sha256(blob).hexdigest()
-    if got != want:
-        raise ValueError("sha256 校验失败（期望 %s…，实际 %s…）" % (want[:12], got[:12]))
-    tmp = tempfile.mkdtemp(prefix="ams-plugin-")
-    try:
-        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
-            for member in tar.getmembers():
-                name = member.name
-                if name.startswith("/") or ".." in name.split("/"):
-                    raise ValueError("插件包路径不安全：%s" % name)
-                if not (member.isfile() or member.isdir()):
-                    raise ValueError("插件包只允许普通文件与目录")
-            tar.extractall(tmp)
-        root = tmp
-        entries = os.listdir(tmp)
-        if len(entries) == 1 and os.path.isdir(os.path.join(tmp, entries[0])):
-            root = os.path.join(tmp, entries[0])
-        if not os.path.isfile(os.path.join(root, "plugin.json")):
-            raise ValueError("插件包缺少 plugin.json")
-        man = json.loads(read_text(os.path.join(root, "plugin.json"), 128 * 1024))
-        if str(man.get("id") or "") != pid:
-            raise ValueError("插件包 id 与市场条目不一致")
-        dest = os.path.join(PLUGIN_DIR, pid)
-        if os.path.isdir(dest):
-            shutil.rmtree(dest)
-        shutil.copytree(root, dest)
-        for base, _dirs, files in os.walk(dest):
-            for name in files:
-                if name.endswith((".sh", ".py")) or name in ("run.sh", "etctl"):
-                    os.chmod(os.path.join(base, name), 0o755)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    load_plugins(force=True)
-    return {"ok": True, "output": "已从市场安装 %s v%s（sha256 %s…）"
-            % (pid, ent.get("version") or man.get("version") or "", got[:12]),
-            **plugin_states()}
 
 
 def declared_services():
@@ -1931,13 +1770,6 @@ class Handler(BaseHTTPRequestHandler):
             elif path in ("/api/plugins", "/api/components"):
                 if self.require_auth():
                     self.send_json(200, plugin_states())
-            elif path == "/api/market":
-                if self.require_auth():
-                    q = parse_qs(urlparse(self.path).query)
-                    try:
-                        self.send_json(200, market_payload(force=(q.get("refresh") or ["0"])[0] == "1"))
-                    except ValueError as exc:
-                        self.send_json(400, {"error": str(exc)})
             elif path == "/api/plugin/settings":
                 if self.require_auth():
                     q = parse_qs(urlparse(self.path).query)
@@ -2085,14 +1917,6 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 try:
                     self.send_json(200, plugin_settings_save(pid, values))
-                except ValueError as exc:
-                    self.send_json(400, {"error": str(exc)})
-                except RuntimeError as exc:
-                    self.send_json(409, {"error": str(exc)})
-            elif path == "/api/market/install":
-                body = self.body_json()
-                try:
-                    self.send_json(200, market_install(str(body.get("name") or body.get("id") or "")))
                 except ValueError as exc:
                     self.send_json(400, {"error": str(exc)})
                 except RuntimeError as exc:
@@ -2515,10 +2339,6 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <h3 class="sec">插件市场</h3>
   <p class="small muted">仓库内置插件；把插件目录放进 <code>plugins/&lt;id&gt;/plugin.json</code> 后刷新即可出现在这里。</p>
   <div class="grid" id="marketGrid"></div>
-  <h3 class="sec">在线市场</h3>
-  <p class="small muted">索引地址由 <code>PLUGIN_INDEX_URLS</code> 配置，可配多个源；安装前校验 sha256，只接受 https 包。</p>
-  <div class="row"><button class="mini" id="marketRefresh">刷新市场</button><span class="small muted" id="marketMeta">未加载</span></div>
-  <div class="grid" id="marketRemote" style="margin-top:10px"></div>
   <h3 class="sec">插件日志</h3>
   <div class="row">
     <select id="pluginLogSel"></select>
@@ -2907,59 +2727,13 @@ document.getElementById("psettingsSave").onclick=async()=>{
 };
 document.getElementById("psettingsBack").onclick=()=>{loadPlugins();setTab("plugins");};
 
-// ---- 在线插件市场
-let MARKET_ITEMS=[];
-function marketCard(m){
-  const st=m.installed?"已安装":m.local?"已内置（本地已存在）":"可下载安装";
-  const dot=m.installed?"info":m.local?"warn":"ok";
-  const caps=(m.capabilities||[]).map(c=>`<span class="tag">${esc(c)}</span>`).join(" ");
-  const meta=[m.version?"v"+m.version:"",m.category||""].filter(Boolean).join(" · ");
-  const btn=(m.local||m.installed)
-    ? `<span class="small muted">${m.installed?"已安装":"内置，直接在上方安装"}</span>`
-    : `<button class="mini primary" data-mid="${escAttr(m.id)}">从市场安装</button>`;
-  return `<div class="card">
-    <h3>${esc(m.name)}</h3>
-    <div class="big"><span class="dot ${dot}"></span>${esc(st)}</div>
-    <div class="small muted">${esc(m.description||"")}</div>
-    <div class="small muted" style="margin-top:2px">${esc(meta)}</div>
-    ${caps?`<div class="small" style="margin-top:6px">${caps}</div>`:""}
-    <div class="row" style="margin-top:10px">${btn}</div>
-  </div>`;
-}
-function renderMarket(d){
-  MARKET_ITEMS=d.items||[];
-  const box=document.getElementById("marketRemote");
-  box.innerHTML=MARKET_ITEMS.map(marketCard).join("")||`<div class="card"><div class="small muted">市场索引为空</div></div>`;
-  box.querySelectorAll("button[data-mid]").forEach(b=>{b.onclick=()=>marketInstall(b.dataset.mid);});
-  const err=(d.errors||[]).length?` · 索引错误 ${d.errors.length} 个`:"";
-  document.getElementById("marketMeta").textContent=`${MARKET_ITEMS.length} 个条目 · ${d.arch||""}${err}`;
-  if((d.errors||[]).length)document.getElementById("marketMeta").title=d.errors.join("\n");
-}
-async function loadMarket(force){
-  document.getElementById("marketMeta").textContent="加载中…";
-  try{renderMarket(await api("/api/market"+(force?"?refresh=1":"")));}
-  catch(e){document.getElementById("marketMeta").textContent="市场读取失败："+e.message;}
-}
-async function marketInstall(pid){
-  const out=document.getElementById("pluginOut");
-  out.textContent="正在下载并校验 "+pid+" …";
-  try{
-    const r=await api("/api/market/install",{method:"POST",body:{name:pid}});
-    out.textContent=r.output||"完成";
-    if(r.items)renderPlugins({items:r.items});
-    toast("市场安装完成");
-    loadMarket(false);loadStatus();
-  }catch(e){out.textContent="安装失败："+e.message;toast("安装失败："+e.message);}
-}
-document.getElementById("marketRefresh").onclick=()=>loadMarket(true);
-
 function setTab(name){
   document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.tab===name));
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
   if(name==="logs")loadLogs();
   if(name==="nodes")loadNodes();
   if(name==="settings")loadSettings();
-  if(name==="plugins"){loadPlugins();loadMarket(false);}
+  if(name==="plugins")loadPlugins();
   if(name==="relay")loadRelay();
 }
 document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();if(a.hidden)return;setTab(a.dataset.tab);});
@@ -3289,7 +3063,7 @@ $("#savePass").onclick=async()=>{
 $("#logout").onclick=async()=>{await fetch("/logout",{method:"POST"});location="/login";};
 
 loadStatus();
-loadPlugins();loadMarket(false);
+loadPlugins();
 setInterval(()=>{if(document.visibilityState==="visible")loadStatus();},5000);
 setInterval(()=>{if(document.visibilityState==="visible"&&$("#tab-logs").classList.contains("on"))loadLogs();},10000);
 </script>
