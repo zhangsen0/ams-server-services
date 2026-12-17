@@ -351,8 +351,7 @@ def collect_overview():
         "ports": [{"port": "%s/%d" % (proto, p), "up": (proto, p) in ports}
                   for proto, p in (("tcp", AMS_PANEL_PORT),
                                    ("tcp", int(conf["node"].get("port", 30168))),
-                                   ("udp", int(conf["node"].get("port", 30168))),
-                                   ("tcp", int(conf["listen_port"])))],
+                                   ("udp", int(conf["node"].get("port", 30168))))],
         "traffic": stats.get("total", {}),
         "networks": stats.get("networks", []),
         "cli_error": err,
