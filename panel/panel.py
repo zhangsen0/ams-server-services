@@ -357,7 +357,7 @@ def relay_action(do):
         if pid:
             return {"ok": True, "msg": "已在运行", "core_up": True}
         subprocess.Popen(["bash", os.path.join(ET_HOME, "start.sh")],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
         time.sleep(2)
         return {"ok": bool(mod.find_pid(mod.CORE)[0]), "msg": "已触发启动"}
     if do == "restart":
@@ -372,7 +372,7 @@ def relay_action(do):
                 os.kill(p2, 9)
                 time.sleep(1)
         subprocess.Popen(["bash", os.path.join(ET_HOME, "start.sh")],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
         time.sleep(2)
         np, _ = mod.find_pid(mod.CORE)
         return {"ok": bool(np), "msg": "已重启", "pid": np}
@@ -418,7 +418,7 @@ def start_relay_install(et_port=0, etmgr_port=0, source=""):
         try:
             RELAY_JOB["proc"] = subprocess.Popen(
                 cmd, stdout=logf, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, start_new_session=True,
+                stdin=subprocess.DEVNULL, start_new_session=True, cwd="/",
             )
         finally:
             logf.close()
@@ -426,9 +426,12 @@ def start_relay_install(et_port=0, etmgr_port=0, source=""):
 
 # ---------------------------------------------------------------- utils
 def run(cmd, timeout=6, cwd=None):
+    # 面板可能从已删除的目录启动（升级时 /opt/src/ams.old 被 rm），
+    # 子进程继承坏 cwd 会报 getcwd: cannot access parent directories，统一落到 /
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, errors="replace"
+            cmd, capture_output=True, text=True, timeout=timeout,
+            cwd=cwd or "/", errors="replace"
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
@@ -823,7 +826,20 @@ def plugin_settings_save(pid, values):
         raise ValueError("该插件没有声明可配置项")
     if not _state_of(man)["installed"]:
         raise ValueError("插件尚未安装，参数请走安装向导")
-    checked = _form_validate(form, values if isinstance(values, dict) else {})
+    raw = values if isinstance(values, dict) else {}
+    # 密码留空表示「保持原值」：既不做 required 校验，也不写回空值
+    eff = {}
+    eff_form = []
+    for field in form:
+        key = str(field.get("key") or "")
+        blank_pw = field.get("type") == "password" and not str(raw.get(key) or "").strip()
+        if blank_pw:
+            eff_form.append({k: v for k, v in field.items() if k != "required"})
+        else:
+            eff_form.append(field)
+            if key in raw:
+                eff[key] = raw[key]
+    checked = _form_validate(eff_form, eff)
     path = _psettings_path(man)
     data = _env_parse(read_text(path, 64 * 1024))
     secrets = []
@@ -1360,6 +1376,8 @@ def _form_validate(form, data):
         if key not in data or data[key] is None:
             if field.get("default") not in (None, ""):
                 out[key] = field["default"]
+            elif field.get("required"):
+                raise ValueError("%s 必填" % (field.get("label") or key))
             continue
         out[key] = _form_check(field, data[key])
     return out
@@ -1720,6 +1738,7 @@ def start_apply(payload):
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
+                cwd="/",
             )
         finally:
             logf.close()
@@ -2653,6 +2672,19 @@ function renderForm(host, fields, values, opts){
   return {state:state, fields:fields, refresh:refresh, values:()=>Object.assign({},state)};
 }
 
+function formMissing(ctl,opts){
+  opts=opts||{};
+  if(!ctl||!ctl.fields)return "";
+  for(const f of ctl.fields){
+    if(f.type==="protocols")continue;
+    if(!f.required)continue;
+    if(opts.skipPassword&&f.type==="password")continue;
+    if(typeof formVisible==="function"&&!formVisible(f,ctl.state))continue;
+    const v=String(ctl.state[f.key]==null?(f.default==null?"":f.default):ctl.state[f.key]).trim();
+    if(!v)return f.label||f.key;
+  }
+  return "";
+}
 function toast(msg,ms=2600){const t=$("#toast");t.textContent=msg;t.classList.add("on");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("on"),ms);}
 async function fetchR(path,opts){
   // 网络层抖动（代理/高负载主机）会让 fetch 直接抛 TypeError；重试两次再放弃
@@ -2818,6 +2850,8 @@ async function openPluginSettings(pid){
 document.getElementById("psettingsSave").onclick=async()=>{
   if(!PSETTINGS.ctl||!PSETTINGS.pid)return;
   const out=document.getElementById("psettingsOut");
+  const miss=formMissing(PSETTINGS.ctl,{skipPassword:true});
+  if(miss){out.textContent="请先填写："+miss;toast("请先填写："+miss);return;}
   out.textContent="保存中…";
   try{
     const r=await api("/api/plugin/settings",{method:"POST",body:{name:PSETTINGS.pid,values:PSETTINGS.ctl.values()}});
@@ -2996,6 +3030,8 @@ async function submitInstall(){
     values.protocols=protocols;values.ports=ports;
   }
   if(p.blocked){toast(p.blocked);return;}
+  const miss=formMissing(INSTALL.ctl,{});
+  if(miss){document.getElementById("installLog").textContent="请先填写："+miss;toast("请先填写："+miss);return;}
   const capText=(p.capabilities||[]).length?"\n\n将获得：\n- "+(p.capabilities||[]).join("\n- "):"";
   if(!confirm(`开始安装「${p.name}」？现有服务可能短暂中断。${capText}`))return;
   const btn=document.getElementById("installBtn");

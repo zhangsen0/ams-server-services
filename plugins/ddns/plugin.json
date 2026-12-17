@@ -1,7 +1,7 @@
 {
   "id": "ddns",
   "name": "Cloudflare DDNS",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "network",
   "description": "定时把本机公网 IP 同步到 Cloudflare DNS 记录，适合家宽/动态 IP",
   "capabilities": [
@@ -109,12 +109,14 @@
       {
         "key": "zone",
         "label": "Zone ID",
-        "type": "text"
+        "type": "text",
+        "required": true
       },
       {
         "key": "record",
         "label": "记录名",
-        "type": "text"
+        "type": "text",
+        "required": true
       },
       {
         "key": "type",

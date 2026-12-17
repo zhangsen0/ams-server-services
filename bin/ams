@@ -589,7 +589,7 @@ cmd_service() {
                 pkill -f "$PREFIX/panel/panel.py" 2>/dev/null || true
                 sleep 0.5
                 mkdir -p "$LOG_DIR"
-                AMS_PANEL_ENV="$PANEL_ENV" setsid nohup python3 -S "$PREFIX/panel/panel.py" \
+                cd / && AMS_PANEL_ENV="$PANEL_ENV" setsid nohup python3 -S "$PREFIX/panel/panel.py" \
                     >>"$LOG_DIR/panel.log" 2>&1 &
                 echo $! >/run/ams-panel.pid
                 echo "panel 已启动（pid $(cat /run/ams-panel.pid)），日志 $LOG_DIR/panel.log"

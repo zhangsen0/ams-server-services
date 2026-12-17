@@ -24,7 +24,7 @@ do_uninstall() { timer_remove backup; rm -f "$ENVF"; say "backup 已卸载（历
 case "${1:-}" in
   install)
     shift; kv_parse "$@"; need_root
-    local every; every=$(kv every 1440)
+    every=$(kv every 1440)
     env_save "$ENVF" P_DIR "$(kv dir /var/backups/ams)" P_KEEP "$(kv keep 7)" P_EVERY "$every"
     do_tick || true
     timer_install backup "$every" "$DIR/run.sh" tick ;;

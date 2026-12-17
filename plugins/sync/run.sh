@@ -25,7 +25,7 @@ do_uninstall() { timer_remove ams-sync; rm -f "$ENVF"; say "sync 已卸载"; }
 case "${1:-}" in
   install)
     shift; kv_parse "$@"; need_root
-    local every; every=$(kv every 10)
+    every=$(kv every 10)
     env_save "$ENVF" P_SRC "$(kv src)" P_DST "$(kv dst)" P_DELETE "$(kv delete no)" P_EVERY "$every"
     do_tick || true
     timer_install ams-sync "$every" "$DIR/run.sh" tick ;;

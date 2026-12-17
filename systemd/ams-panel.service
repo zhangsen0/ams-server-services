@@ -9,6 +9,7 @@ Type=simple
 EnvironmentFile=-/etc/ams/panel.env
 Environment=PYTHONUNBUFFERED=1
 Environment=HOME=/root
+WorkingDirectory=/
 ExecStart=/usr/bin/env python3 -S /opt/ams/panel/panel.py
 Restart=always
 RestartSec=3

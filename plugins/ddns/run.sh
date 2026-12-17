@@ -5,6 +5,16 @@ DIR=$(cd "$(dirname "$0")" && pwd)
 ID=ddns
 ENVF=$(env_file "$ID")
 
+require_cfg() {
+  local token zone record
+  token=$(env_get "$ENVF" P_TOKEN)
+  zone=$(env_get "$ENVF" P_ZONE)
+  record=$(env_get "$ENVF" P_RECORD)
+  [ -n "$token" ] || die "缺少 API Token（面板 → 插件 → DDNS → 参数）"
+  [ -n "$zone" ] || die "缺少 Zone ID（面板 → 插件 → DDNS → 参数）"
+  [ -n "$record" ] || die "缺少记录名（面板 → 插件 → DDNS → 参数）"
+}
+
 do_tick() {
   local token zone record rtype ttl ip last api out id
   is_dry && { say "[dry-run] ddns tick"; return 0; }
@@ -45,15 +55,18 @@ do_uninstall() { timer_remove ddns; rm -f "$ENVF"; say "ddns 已卸载"; }
 case "${1:-}" in
   install)
     shift; kv_parse "$@"; need_root
-    local every; every=$(kv every 5)
+    every=$(kv every 5)
     env_save "$ENVF" P_TOKEN "$(kv token)" P_ZONE "$(kv zone)" P_RECORD "$(kv record)" \
       P_TYPE "$(kv type A)" P_TTL "$(kv ttl 120)" P_EVERY "$every"
-    do_tick || true
+    require_cfg
+    do_tick || warn "首次同步失败，定时任务仍会每 ${every} 分钟重试"
     timer_install ddns "$every" "$DIR/run.sh" tick ;;
   apply)
-    local every; every=$(env_get "$ENVF" P_EVERY 5)
+    every=$(env_get "$ENVF" P_EVERY 5)
+    [ -n "$every" ] || every=5
+    require_cfg
     timer_install ddns "$every" "$DIR/run.sh" tick
-    do_tick || true ;;
+    do_tick || warn "首次同步失败，定时任务仍会每 ${every} 分钟重试" ;;
   tick) do_tick ;;
   status)
     say "记录：$(env_get "$ENVF" P_RECORD 未配置)（$(env_get "$ENVF" P_TYPE A)）"

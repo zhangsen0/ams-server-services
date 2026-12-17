@@ -765,7 +765,7 @@ EOF
             sleep 1
         done
         # 面板自己读 $PANEL_ENV；不 source，避免哈希里的 $ 被 shell 展开
-        ( AMS_PANEL_ENV="$PANEL_ENV" setsid nohup python3 -S "$PREFIX/panel/panel.py" >>/var/log/ams/panel.log 2>&1 & echo $! >/run/ams-panel.pid )
+        ( cd / && AMS_PANEL_ENV="$PANEL_ENV" setsid nohup python3 -S "$PREFIX/panel/panel.py" >>/var/log/ams/panel.log 2>&1 & echo $! >/run/ams-panel.pid )
         if ! wait_panel "$PANEL_PORT" "$WAIT_SECS"; then
             PANEL_FAIL=1
             warn "面板未就绪，最近日志："

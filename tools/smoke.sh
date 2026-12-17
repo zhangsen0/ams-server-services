@@ -151,6 +151,18 @@ code=$(post_api /api/plugin/settings '{"name":"bbr","values":{"cong":"nope"}}')
 code=$(post_api /api/plugin/settings '{"name":"nodes","values":{}}')
 [[ "$code" == "400" ]] && echo "ok   无 settings 声明的插件被拒（400）" || { echo "FAIL 无 settings 未拒（$code）"; fail=1; }
 
+# settings 必填：ddns 的 zone/record 为空时必须在保存阶段 400，而不是跑脚本后退出码 1
+printf "P_TOKEN='tok'\nP_ZONE=''\nP_RECORD=''\nP_EVERY='5'\n" > "$TMP/conf/plugins/ddns.env"
+chmod 600 "$TMP/conf/plugins/ddns.env"
+code=$(post_api /api/plugin/settings '{"name":"ddns","values":{"token":"","zone":"","record":"","type":"A","ttl":120,"every":5}}')
+[[ "$code" == "400" ]] && echo "ok   settings 必填项为空被拒（400）" || { echo "FAIL 必填项空值未拒（$code）"; fail=1; }
+code=$(post_api /api/plugin/settings '{"name":"ddns","values":{"token":"","zone":"abc123","record":"home.example.com","type":"A","ttl":120,"every":9}}')
+if [[ "$code" == "200" ]] && grep -Eq "P_EVERY=?['\"]?9" "$TMP/conf/plugins/ddns.env"; then
+    echo "ok   settings 密码留空=保持原值"
+else
+    echo "FAIL 密码留空/必填填写后写入失败（$code）$(head -c 160 "$TMP/body")"; fail=1
+fi
+
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"
     exit 1

@@ -42,7 +42,7 @@ case "${1:-}" in
     timer_install ams-cert 1440 "$DIR/run.sh" apply ;;
   apply) do_apply ;;
   status)
-    local d; d=$(env_get "$ENVF" P_DOMAIN)
+    d=$(env_get "$ENVF" P_DOMAIN)
     if [ -n "$d" ] && [ -f "$(cert_path "$d")" ]; then
       openssl x509 -noout -subject -enddate -in "$(cert_path "$d")" 2>/dev/null || true
     else say "尚未生成证书"; fi ;;

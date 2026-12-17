@@ -28,7 +28,7 @@ do_uninstall() { timer_remove ams-traffic; rm -f "$ENVF" "$TF"; say "traffic 已
 case "${1:-}" in
   install)
     shift; kv_parse "$@"; need_root
-    local every; every=$(kv every 5)
+    every=$(kv every 5)
     env_save "$ENVF" P_EVERY "$every"
     timer_install ams-traffic "$every" "$DIR/run.sh" tick
     do_tick || true ;;

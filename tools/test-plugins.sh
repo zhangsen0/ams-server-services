@@ -80,6 +80,26 @@ if errs:
     sys.exit(1)
 PY
     [[ -f "$run" ]] && { bash -n "$run" || bad "$pid/run.sh 语法"; }
+    # local 只能出现在函数体内；顶层 case 分支用 local 会在运行时炸（ddns 1.0.0 踩过）
+    if [[ -f "$run" ]]; then
+        worse=$(python3 - "$run" <<'PYCHK'
+import re, sys
+depth = 0
+bad = []
+for i, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    st = line.strip()
+    if st.startswith("local ") and depth == 0:
+        bad.append(str(i))
+    if st.startswith("#"):
+        continue
+    depth += line.count("{") - line.count("}")
+    if depth < 0:
+        depth = 0
+print(",".join(bad))
+PYCHK
+)
+        [[ -z "$worse" ]] || bad "$pid/run.sh 第 $worse 行在函数外使用 local"
+    fi
     if [[ -f "$SRC/plugins/$pid/tick.py" ]]; then
         python3 -c "import sys;compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')" \
             "$SRC/plugins/$pid/tick.py" || bad "$pid/tick.py 语法"

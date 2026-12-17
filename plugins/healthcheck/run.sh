@@ -47,7 +47,7 @@ do_uninstall() { timer_remove ams-health; rm -f "$ENVF" "$STATE_F"; say "healthc
 case "${1:-}" in
   install)
     shift; kv_parse "$@"; need_root
-    local every; every=$(kv every 5)
+    every=$(kv every 5)
     env_save "$ENVF" P_MEM "$(kv mem 90)" P_DISK "$(kv disk 90)" P_WEBHOOK "$(kv webhook)" P_EVERY "$every"
     do_tick || true
     timer_install ams-health "$every" "$DIR/run.sh" tick ;;
