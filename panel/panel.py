@@ -74,19 +74,10 @@ try:
 except OSError:
     pass
 
-SERVICES = [
-    {"name": "xr", "label": "Xray", "unit": "xr", "match": "/agsbx/xray"},
-    {"name": "sb", "label": "Sing-box", "unit": "sb", "match": "/agsbx/sing-box"},
-    {"name": "argo", "label": "Cloudflared", "unit": "argo", "match": "/agsbx/cloudflared"},
-    {"name": "panel", "label": "管理面板", "unit": "ams-panel", "match": "panel.py"},
+# 面板自身的服务是唯一硬编码项；其余服务全部由插件清单的 services 字段声明。
+CORE_SERVICES = [
+    {"name": "panel", "label": "管理面板", "unit": "ams-panel", "match": "panel.py", "plugin": "core"},
 ]
-
-# EasyTier 中继是可选组件，装了才出现在服务/日志页
-# 管理页已内置于面板，etmgr 不再单独跑服务
-if os.path.isfile(os.path.join(ET_HOME, "etmgr.py")):
-    SERVICES += [
-        {"name": "et", "label": "EasyTier 中继", "unit": "et", "match": "easytier/bin/easytier-core"},
-    ]
 
 PROTOCOLS = []
 try:
@@ -504,19 +495,15 @@ def match_procs(needle):
     return rows
 
 
-def visible_services():
-    """EasyTier 未安装时不在服务列表里占位。"""
-    return [s for s in SERVICES if not (s["name"] == "et" and not relay_installed())]
-
-
 def service_state(svc):
     state = "unknown"
     pid = None
     rss = 0
-    if HAS_SYSTEMD:
-        res = run(["systemctl", "is-active", svc["unit"]], timeout=4)
+    unit = svc.get("unit")
+    if HAS_SYSTEMD and unit:
+        res = run(["systemctl", "is-active", unit], timeout=4)
         state = (res.stdout or res.stderr).strip() or "unknown"
-    procs = match_procs(svc["match"])
+    procs = match_procs(svc.get("match") or svc["name"])
     if procs:
         pid = procs[0][0]
         rss = sum(r for _, r in procs)
@@ -609,8 +596,51 @@ def load_plugins(force=False):
         return out
 
 
+def declared_services():
+    """面板核心服务 + 全部插件声明的服务（无论是否安装）。"""
+    out = [dict(x) for x in CORE_SERVICES]
+    for man in load_plugins().values():
+        for raw in man.get("services") or []:
+            if not isinstance(raw, dict) or not raw.get("name"):
+                continue
+            svc = dict(raw)
+            svc["plugin"] = man["id"]
+            svc.setdefault("label", svc["name"])
+            svc.setdefault("match", svc["name"])
+            out.append(svc)
+    return out
+
+
+def visible_services():
+    """服务页只显示已安装插件声明的工作负载（面板自身始终显示）。"""
+    out = [dict(x) for x in CORE_SERVICES]
+    for man in load_plugins().values():
+        if not _state_of(man)["installed"]:
+            continue
+        for raw in man.get("services") or []:
+            if not isinstance(raw, dict) or not raw.get("name"):
+                continue
+            svc = dict(raw)
+            svc["plugin"] = man["id"]
+            svc["plugin_name"] = man.get("name") or man["id"]
+            svc.setdefault("label", svc["name"])
+            svc.setdefault("match", svc["name"])
+            out.append(svc)
+    return out
+
+
+def services_payload():
+    out = []
+    for svc in visible_services():
+        item = service_state(svc)
+        item["plugin"] = svc.get("plugin") or "core"
+        item["plugin_name"] = svc.get("plugin_name") or ""
+        out.append(item)
+    return out
+
+
 def _svc_state(name):
-    svc = next((s for s in SERVICES if s["name"] == name), None)
+    svc = next((s for s in declared_services() if s["name"] == name), None)
     if svc is None:
         return {"state": "inactive", "pid": None, "rss_kb": 0}
     return service_state(svc)
@@ -710,7 +740,8 @@ def generic_state(man):
     """第三方插件的通用探测：文件 / 配置键 / 服务进程 / 文本匹配。"""
     probe = man.get("probe") or {}
     conf = read_conf()
-    services = [s for s in (probe.get("services") or []) if s in {x["name"] for x in SERVICES}]
+    known = {x["name"] for x in declared_services()}
+    services = [s for s in (probe.get("services") or []) if s in known]
     states = [_svc_state(s) for s in services]
     has_file = any(os.path.exists(_expand(p)) for p in (probe.get("files") or []))
     has_key = any((conf.get(k) or "").strip() for k in (probe.get("config_keys") or []))
@@ -766,7 +797,16 @@ def _confirm_of(value):
     return ""
 
 
-def plugin_entry(man):
+def _form_of(man, mans):
+    install = man.get("install") or {}
+    form = install.get("form") or []
+    ref = install.get("form_ref") or ""
+    if ref and ref in mans:
+        form = ((mans[ref].get("install") or {}).get("form")) or form
+    return form
+
+
+def plugin_entry(man, mans):
     st = _state_of(man)
     acts = []
     install = man.get("install") or {}
@@ -778,7 +818,6 @@ def plugin_entry(man):
         for name in ("start", "restart", "stop", "uninstall"):
             if spec.get(name):
                 acts.append(name)
-    install = man.get("install") or {}
     item = {
         "id": man["id"],
         "name": man.get("name") or man["id"],
@@ -790,8 +829,10 @@ def plugin_entry(man):
         "actions": acts,
         "source": man.get("source", "builtin"),
         "install": {
-            "goto": install.get("goto") or "",
             "kind": install.get("kind") or "",
+            "hint": install.get("hint") or "",
+            "preset": install.get("preset") or {},
+            "form": _form_of(man, mans),
             "default_port": install.get("default_port") or 0,
         },
         "logs": [{"label": str(x.get("label") or "")} for x in (man.get("logs") or [])],
@@ -805,7 +846,7 @@ def plugin_states():
     items = []
     for man in mans.values():
         try:
-            items.append(plugin_entry(man))
+            items.append(plugin_entry(man, mans))
         except Exception as exc:  # noqa: BLE001
             items.append({"id": man.get("id", "?"), "name": man.get("name", "?"),
                           "installed": False, "running": False,
@@ -821,12 +862,7 @@ def plugin_action(pid, action, confirm=""):
     if man is None:
         raise ValueError("未知插件")
     if action == "install":
-        install = man.get("install") or {}
-        if not install:
-            raise ValueError("该插件没有声明安装入口")
-        if install.get("goto") or install.get("kind") == "easytier":
-            raise ValueError("该插件的安装入口由面板向导处理")
-        value = install
+        raise ValueError("安装请走安装向导（/api/plugin/install）")
     elif action in ("start", "stop", "restart", "uninstall"):
         value = (man.get("actions") or {}).get(action)
         if not value:
@@ -861,6 +897,155 @@ def plugin_action(pid, action, confirm=""):
             return {"ok": False, "output": "\n".join(out), **plugin_states()}
     load_plugins(force=True)
     return {"ok": True, "output": "\n".join(out), **plugin_states()}
+
+
+# ---- 插件安装向导（表单 schema 驱动的通用渲染与校验）
+def _form_check(field, value):
+    ftype = field.get("type", "text")
+    label = field.get("label") or field.get("key") or "参数"
+    if ftype == "number":
+        try:
+            num = int(str(value).strip())
+        except (TypeError, ValueError):
+            raise ValueError("%s 必须是数字" % label) from None
+        lo = int(field.get("min", 0))
+        hi = int(field.get("max", 65535))
+        if not lo <= num <= hi:
+            raise ValueError("%s 需在 %d-%d 之间" % (label, lo, hi))
+        return num
+    if ftype == "select":
+        allowed = [str(o.get("value")) for o in (field.get("options") or [])]
+        text = str(value if value is not None else "")
+        if text not in allowed:
+            raise ValueError("%s 取值无效" % label)
+        return text
+    if ftype == "checkbox":
+        return bool(value)
+    text = str(value if value is not None else "").strip()
+    if len(text) > 512:
+        raise ValueError("%s 过长" % label)
+    if field.get("required") and not text:
+        raise ValueError("%s 必填" % label)
+    pattern = field.get("pattern")
+    if text and pattern and not re.match(pattern, text):
+        raise ValueError("%s 格式不正确" % label)
+    if ftype == "password" and text and not re.match(r"^[A-Za-z0-9._~+/=-]{1,4096}$", text):
+        raise ValueError("%s 含非法字符" % label)
+    return text
+
+
+def _form_validate(form, data):
+    out = {}
+    for field in form:
+        key = str(field.get("key") or "")
+        if not key:
+            continue
+        ftype = field.get("type", "text")
+        if ftype == "protocols":
+            continue
+        if key not in data or data[key] is None:
+            if field.get("default") not in (None, ""):
+                out[key] = field["default"]
+            continue
+        out[key] = _form_check(field, data[key])
+    return out
+
+
+def _subst_values(tokens, data):
+    out = []
+    for tok in tokens:
+        holder = {}
+
+        def rep(m):
+            holder["hit"] = True
+            return str(data.get(m.group(1), ""))
+
+        text = re.sub(r"\{\{([A-Za-z0-9_]+)\}\}", rep, tok)
+        if holder.get("hit") and text.strip() == "":
+            continue
+        out.append(text)
+    return out
+
+
+def plugin_install(pid, values):
+    mans = load_plugins(force=True)
+    man = mans.get(pid)
+    if man is None:
+        raise ValueError("未知插件")
+    install = man.get("install") or {}
+    if not install:
+        raise ValueError("该插件没有声明安装入口")
+    st = _state_of(man)
+    if st["installed"]:
+        raise ValueError("插件已安装，如需改动请重新部署或先卸载")
+
+    kind = install.get("kind") or ""
+    form = _form_of(man, mans)
+    data = dict(install.get("preset") or {})
+    data.update(values or {})
+
+    if kind == "apply":
+        payload = {
+            "protocols": data.get("protocols") or [],
+            "ports": data.get("ports") or {},
+            "uuid": data.get("uuid") or "",
+            "name": data.get("name") or "",
+            "argo": data.get("argo") or "",
+            "argo_domain": data.get("argo_domain") or "",
+            "argo_token": data.get("argo_token") or "",
+            "warp": data.get("warp") or "",
+        }
+        if not payload["argo"]:
+            payload["argo_domain"] = ""
+            payload["argo_token"] = ""
+        start_apply(payload)
+        return {"ok": True, "kind": kind, "message": "部署任务已启动",
+                "job_source": "apply", "job": job_state(),
+                "output": "部署任务已启动，日志见下方"}
+
+    checked = _form_validate(form, data)
+
+    if kind == "easytier":
+        port = checked.get("et_port") or install.get("default_port") or 30168
+        start_relay_install(int(port), 0)
+        relay_reset_module()
+        return {"ok": True, "kind": kind, "message": "EasyTier 安装任务已启动",
+                "job_source": "relay", "job": relay_job_state(),
+                "output": "EasyTier 安装任务已启动，完成后会自动出现 EasyTier 菜单"}
+
+    if kind == "cmd":
+        cmds = _cmds_of(install.get("cmd"))
+        out = []
+        for cmd in cmds:
+            argv = _subst_values(cmd, checked)
+            if not argv:
+                continue
+            out.append("$ " + " ".join(argv))
+            if DRY_RUN:
+                out.append("[dry-run] command not executed")
+                continue
+            res = run(argv, timeout=180)
+            text = ((res.stdout or "") + (res.stderr or "")).strip()
+            if text:
+                out.append(text)
+            if res.returncode != 0:
+                out.append("[失败] 退出码 %d" % res.returncode)
+                load_plugins(force=True)
+                return {"ok": False, "kind": kind, "output": "\n".join(out), **plugin_states()}
+        load_plugins(force=True)
+        return {"ok": True, "kind": kind, "output": "\n".join(out) or "安装完成", **plugin_states()}
+
+    raise ValueError("该插件未声明安装方式")
+
+
+def _cmds_of_raw(value):
+    if isinstance(value, dict):
+        value = value.get("cmd") or []
+    if not value:
+        return []
+    if all(isinstance(x, str) for x in value):
+        return [list(value)]
+    return [list(c) for c in value if isinstance(c, list)]
 
 
 def _log_ok(path):
@@ -1242,7 +1427,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, self.status_payload())
             elif path == "/api/services":
                 if self.require_auth():
-                    self.send_json(200, {"services": [service_state(s) for s in visible_services()], "systemd": HAS_SYSTEMD})
+                    self.send_json(200, {"services": services_payload(), "systemd": HAS_SYSTEMD})
             elif path in ("/api/plugins", "/api/components"):
                 if self.require_auth():
                     self.send_json(200, plugin_states())
@@ -1263,7 +1448,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/logs":
                 if self.require_auth():
                     qs = parse_qs(parsed.query)
-                    name = (qs.get("name") or ["xr"])[0]
+                    name = (qs.get("name") or ["panel"])[0]
+                    if name not in {x["name"] for x in visible_services()}:
+                        self.send_json(400, {"error": "未知服务或所属插件未安装"})
+                        return
                     try:
                         lines = max(20, min(500, int((qs.get("lines") or ["120"])[0])))
                     except ValueError:
@@ -1347,6 +1535,19 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": str(exc)})
                     return
                 self.send_json(200, {"ok": True, "job": job_state()})
+            elif path == "/api/plugin/install":
+                body = self.body_json()
+                pid = str(body.get("name") or body.get("id") or "")
+                values = body.get("values") or {}
+                if not isinstance(values, dict):
+                    self.send_json(400, {"error": "values 必须是对象"})
+                    return
+                try:
+                    self.send_json(200, plugin_install(pid, values))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except RuntimeError as exc:
+                    self.send_json(409, {"error": str(exc)})
             elif path in ("/api/plugin", "/api/component"):
                 body = self.body_json()
                 pid = str(body.get("name") or body.get("id") or "")
@@ -1451,7 +1652,7 @@ class Handler(BaseHTTPRequestHandler):
                 "percent": round(disk.used * 100.0 / disk.total, 1),
             },
             "ip": ip,
-            "services": [service_state(s) for s in visible_services()],
+            "services": services_payload(),
             "protocols": protocol_states(),
             "job": job_state(),
             "systemd": HAS_SYSTEMD,
@@ -1481,56 +1682,15 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def logs_payload(self, name, lines):
-        if name not in ("xr", "sb", "argo", "panel", "et", "etmgr"):
-            return "无效日志源"
-        unit = "ams-panel" if name == "panel" else name
-        if HAS_SYSTEMD:
-            res = run(["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"], timeout=8)
-            if res.returncode == 0 and res.stdout.strip():
-                return res.stdout
-        files = {
-            "argo": os.path.join(AGS_HOME, "argo.log"),
-            "et": os.path.join(ET_HOME, "logs", "core.log"),
-            "etmgr": os.path.join(ET_HOME, "logs", "etmgr.log"),
-            "panel": "/var/log/ams/panel.log",
-            "xr": "/var/log/ams/xr.log",
-            "sb": "/var/log/ams/sb.log",
-        }
-        path = files.get(name, "")
-        text = tail(path, lines) if path else ""
-        return text or "暂无日志（服务可能未启动，或系统使用 journald）"
-
-    def settings_payload(self):
-        data = {
-            "bind": BIND,
-            "port": PORT,
-            "user": PANEL_USER,
-            "home": AGS_HOME,
-            "conf": AMS_CONF,
-            "bin": AMS_BIN,
-            "dry_run": DRY_RUN,
-            "version": VERSION,
-        }
-        nodes_env = load_env(AMS_CONF)
-        data["argo"] = {
-            "protocol": nodes_env.get("AMS_ARGO", ""),
-            "domain": nodes_env.get("AMS_ARGO_DOMAIN", ""),
-            "has_token": bool(nodes_env.get("AMS_ARGO_TOKEN", "")),
-        }
-        et_env = load_env(cfg("AMS_ET_ENV", "/etc/ams/easytier.env"))
-        if os.path.isfile(os.path.join(ET_HOME, "etmgr.py")):
-            mgr_port = et_env.get("ETMGR_PORT", "30291")
-            data["easytier"] = {
-                "port": et_env.get("ET_PORT", "30168"),
-                "etmgr_port": mgr_port,
-                "etmgr_url": f"http://{cfg('AMS_PUBLIC_HOST') or BIND}:{mgr_port}/",
-            }
-        return data
+        # 交给 ams 统一取日志（systemd / nohup / 文件都由它决定），面板不写死路径
+        res = run([AMS_BIN, "logs", name, str(int(lines))], timeout=10)
+        text = ((res.stdout or "") + (res.stderr or "")).strip()
+        return text or "暂无日志（服务可能未启动）"
 
     def service_action(self, name, action):
-        svc = next((s for s in SERVICES if s["name"] == name), None)
+        svc = next((s for s in visible_services() if s["name"] == name), None)
         if not svc:
-            return {"error": "未知服务"}
+            return {"error": "未知服务或所属插件未安装"}
         if name == "panel":
             return {"error": "面板自身请在 SSH 中用 systemctl restart ams-panel"}
         if action not in ("start", "stop", "restart"):
@@ -1749,7 +1909,6 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <a href="#" data-tab="plugins">插件</a>
   <a href="#" data-tab="nodes" data-plugin="nodes" hidden>节点</a>
   <a href="#" data-tab="logs">日志</a>
-  <a href="#" data-tab="deploy">部署</a>
   <a href="#" data-tab="relay" data-plugin="easytier" hidden>EasyTier</a>
   <a href="#" data-tab="settings">设置</a>
 </nav>
@@ -1768,9 +1927,9 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
 </section>
 
 <section id="tab-services">
-  <h2>服务管理</h2>
-  <p class="small muted">启停由 systemd 接管；Xray / Sing-box 已加 32MiB GOMEMLIMIT 与 56M 内存上限。</p>
-  <table><thead><tr><th>服务</th><th>状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody id="svcRows"></tbody></table>
+  <h2>服务</h2>
+  <p class="small muted">只列出面板自身与<b>已安装插件</b>声明的服务；插件未安装则不占位。启停通常由插件页统一管理。</p>
+  <table><thead><tr><th>服务</th><th>所属插件</th><th>状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody id="svcRows"></tbody></table>
 </section>
 
 <section id="tab-plugins">
@@ -1891,12 +2050,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
 <section id="tab-logs">
   <h2>日志</h2>
   <div class="row">
-    <select id="logName">
-      <option value="xr">Xray</option>
-      <option value="sb">Sing-box</option>
-      <option value="argo">Cloudflared</option>
-      <option value="panel">面板</option>
-    </select>
+    <select id="logName"></select>
     <select id="logLines"><option>60</option><option selected>120</option><option>300</option></select>
     <button id="loadLogs" class="mini">刷新</button>
     <span class="small muted" id="logMeta"></span>
@@ -1904,31 +2058,17 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <pre id="logBox">加载中…</pre>
 </section>
 
-<section id="tab-deploy">
-  <h2>重新部署节点</h2>
-  <p class="small muted">默认勾选图中的 5 个节点。改动会重建 Xray / Sing-box 配置并重启内核，约 10–40 秒。</p>
-  <div class="protos" id="protoBox"></div>
-  <div class="grid">
-    <div class="field"><label>UUID（留空沿用）</label><input id="uuidInput" placeholder="自动生成"></div>
-    <div class="field"><label>节点名称前缀</label><input id="nameInput" placeholder="可选"></div>
-    <div class="field"><label>Argo 隧道</label>
-      <select id="argoSelect"><option value="">关闭</option><option value="vmpt">Vmess-ws</option><option value="vwpt">Vless-ws-enc</option><option value="vxpt">Vless-xhttp-enc</option></select>
-    </div>
-    <div class="field" id="argoDomainBox" style="display:none"><label>固定隧道域名</label>
-      <input id="argoDomain" placeholder="例如 argo.example.com">
-      <span class="small muted">留空 = 临时 trycloudflare 域名</span>
-    </div>
-    <div class="field" id="argoTokenBox" style="display:none"><label>隧道 Token</label>
-      <input id="argoToken" type="password" autocomplete="new-password" placeholder="留空沿用已保存的 Token">
-      <span class="small muted">固定域名必须同时有域名和 Token；Token 在 Cloudflare Zero Trust → Networks → Tunnels 里取</span>
-    </div>
-    <div class="field"><label>WARP 出站</label>
-      <select id="warpSelect"><option value="">关闭</option><option value="sx">sx（双内核）</option><option value="s">仅 Sing-box</option><option value="x">仅 Xray</option></select>
-    </div>
+<section id="tab-install">
+  <h2 id="installTitle">安装插件</h2>
+  <p class="small muted" id="installHint">表单由插件清单声明，面板统一渲染与校验。</p>
+  <div class="grid" id="installForm"></div>
+  <div class="row" style="margin-top:14px">
+    <button class="primary" id="installBtn">开始安装</button>
+    <button class="mini" id="installCancel">返回</button>
+    <span class="small muted" id="installMeta"></span>
   </div>
-  <div class="row"><button class="primary" id="applyBtn">开始部署</button><span class="small muted">部署期间不要关闭页面</span></div>
-  <h3 class="sec">部署日志</h3>
-  <pre id="applyLog">-</pre>
+  <h3 class="sec">安装日志</h3>
+  <pre id="installLog">-</pre>
 </section>
 
 <section id="tab-settings">
@@ -2050,33 +2190,11 @@ async function loadPluginLog(){
     document.getElementById("pluginLogMeta").textContent="";
   }
 }
-function pluginGotoDeploy(tab){
-  setTab(tab||"deploy");
-  toast("已切到部署页，选择需要的协议后开始部署");
-}
 async function pluginClick(pid,action,label){
   const p=PLUGINS.find(x=>x.id===pid);
   if(!p)return;
   const out=document.getElementById("pluginOut");
-  if(action==="install"){
-    const info=p.install||{};
-    if(info.goto){pluginGotoDeploy(info.goto);return;}
-    if(info.kind==="easytier"){
-      const raw=prompt("EasyTier 中继端口（TCP+UDP）",String(info.default_port||30168));
-      if(raw===null)return;
-      const port=parseInt(raw,10);
-      if(!(port>0&&port<65536)){toast("端口无效");return;}
-      out.textContent="安装中…";
-      try{
-        await api("/api/relay/action",{method:"POST",body:{do:"install",et_port:port}});
-        out.textContent="EasyTier 安装任务已启动，进度见 EasyTier 页";
-        toast("安装任务已启动");
-        await loadPlugins();
-        setTab("relay");
-      }catch(e){out.textContent="失败："+e.message;toast("失败："+e.message);}
-      return;
-    }
-  }
+  if(action==="install"){openInstall(pid);return;}
   const verb=PLUGIN_VERBS[action]?PLUGIN_VERBS[action][1]:action;
   if(action==="uninstall"){
     const typed=prompt(`卸载「${label}」会停止服务并删除其配置与数据。\n\n请输入插件 ID ${pid} 确认：`);
@@ -2105,7 +2223,6 @@ function setTab(name){
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
   if(name==="logs")loadLogs();
   if(name==="nodes")loadNodes();
-  if(name==="deploy"){renderProtos();toggleArgoFields();loadArgoDefaults();}
   if(name==="settings")loadSettings();
   if(name==="plugins")loadPlugins();
   if(name==="relay")loadRelay();
@@ -2128,19 +2245,30 @@ async function loadStatus(){
   $("#diskBar").querySelector("i").style.width=d.disk.percent+"%";
   $("#uptimeBig").textContent=fmtDur(d.uptime);
   $("#hostSmall").textContent=d.host+" · "+d.kernel+" · "+d.ip;
-  const rows=d.services.map(s=>`<tr><td>${esc(s.label)}</td><td>${stateDot(s.state)}</td><td>${s.pid||"-"}</td><td>${s.rss_kb?fmtBytes(s.rss_kb):"-"}</td></tr>`).join("");
-  $("#svcMini").innerHTML=rows;$("#svcRows").innerHTML=rows.replace(/<\/tr>/g,"</tr>");
+  $("#svcMini").innerHTML=d.services.map(s=>svcRow(s,false)).join("")||`<tr><td colspan="4" class="muted">暂无服务</td></tr>`;
+  $("#svcRows").innerHTML=d.services.map(s=>svcRow(s,true)).join("")||`<tr><td colspan="6" class="muted">暂无服务</td></tr>`;
   $("#nodeMini").innerHTML=d.protocols.filter(p=>p.enabled).map(p=>`<tr><td>${esc(p.label)}</td><td><code>${esc(p.port)}</code></td><td><span class="dot ok"></span>已启用</td></tr>`).join("")||`<tr><td colspan="3" class="muted">尚未部署</td></tr>`;
-  // services tab: add buttons
-  $("#svcRows").querySelectorAll("tr").forEach((tr,i)=>{
-    const s=d.services[i];if(!s)return;
-    const td=document.createElement("td");
-    if(s.name==="panel"){td.innerHTML=`<span class="small muted">-</span>`;}
-    else{td.innerHTML=`<button class="mini" data-svc="${s.name}" data-act="restart">重启</button> <button class="mini" data-svc="${s.name}" data-act="stop">停止</button> <button class="mini" data-svc="${s.name}" data-act="start">启动</button>`;}
-    tr.appendChild(td);
-  });
   $("#svcRows").querySelectorAll("button[data-svc]").forEach(b=>b.onclick=()=>svcAction(b.dataset.svc,b.dataset.act));
+  fillLogOptions(d.services);
   if(d.job&&d.job.running)startJobPoll();
+}
+function svcRow(s,withActions){
+  const owner=esc(s.plugin_name||(s.plugin==="core"?"面板":"插件"));
+  const cells=[`<td>${esc(s.label)}</td>`];
+  if(withActions)cells.push(`<td class="small muted">${owner}</td>`);
+  cells.push(`<td>${stateDot(s.state)}</td>`,`<td>${s.pid||"-"}</td>`,`<td>${s.rss_kb?fmtBytes(s.rss_kb):"-"}</td>`);
+  if(withActions){
+    cells.push(`<td>${s.name==="panel"?'<span class="small muted">-</span>':
+      `<button class="mini" data-svc="${esc(s.name)}" data-act="restart">重启</button> <button class="mini" data-svc="${esc(s.name)}" data-act="stop">停止</button> <button class="mini" data-svc="${esc(s.name)}" data-act="start">启动</button>`}</td>`);
+  }
+  return "<tr>"+cells.join("")+"</tr>";
+}
+function fillLogOptions(services){
+  const sel=document.getElementById("logName");
+  if(!sel||!services)return;
+  const cur=sel.value;
+  sel.innerHTML=services.map(s=>`<option value="${esc(s.name)}">${esc(s.label)}</option>`).join("");
+  if(cur&&services.some(s=>s.name===cur))sel.value=cur;
 }
 async function svcAction(name,action){
   if(!confirm(`确定 ${action} ${name}？`))return;
@@ -2165,6 +2293,7 @@ async function loadNodes(){
 function copy(text){navigator.clipboard?.writeText(text).then(()=>toast("已复制")).catch(()=>toast("复制失败，请手动选择"));}
 async function loadLogs(){
   const name=$("#logName").value,lines=$("#logLines").value;
+  if(!name){$("#logBox").textContent="请选择服务";return;}
   $("#logMeta").textContent="加载中…";
   try{const d=await api(`/api/logs?name=${encodeURIComponent(name)}&lines=${lines}`);$("#logBox").textContent=d.text;$("#logMeta").textContent=new Date().toLocaleTimeString();}
   catch(e){$("#logBox").textContent="读取失败："+e.message;$("#logMeta").textContent="";}
@@ -2172,56 +2301,104 @@ async function loadLogs(){
 $("#loadLogs").onclick=loadLogs;$("#logName").onchange=loadLogs;$("#logLines").onchange=loadLogs;
 $("#refreshNodes").onclick=loadNodes;
 
-function renderProtos(){
-  if(!lastStatus){loadStatus().then(renderProtos);return;}
-  const cur={};lastStatus.protocols.forEach(p=>cur[p.key]=p);
-  $("#protoBox").innerHTML=lastStatus.protocols.map(p=>{
-    const checked=p.enabled?"checked":"";
-    return `<label class="proto"><input type="checkbox" data-key="${esc(p.key)}" ${checked}><span class="name">${esc(p.label)}<br><span class="muted small">${esc(p.key)} · ${esc(p.engine)}</span></span><input type="number" min="1" max="65535" data-port="${esc(p.key)}" value="${esc(p.port||p.default_port)}"></label>`;
+// ---------------- 通用安装向导（插件 form schema 驱动）
+let INSTALL={pid:null, man:null, timer:null};
+function installField(f){
+  const key=esc(f.key);
+  const label=esc(f.label||f.key);
+  const help=f.help?`<span class="small muted">${esc(f.help)}</span>`:"";
+  if(f.type==="protocols"){
+    return `<div style="grid-column:1/-1"><label class="small muted">${label}</label><div class="protos" id="installProtos"></div></div>`;
+  }
+  if(f.type==="select"){
+    const opts=(f.options||[]).map(o=>`<option value="${esc(o.value)}"${String(o.value)===String(f.default||"")?" selected":""}>${esc(o.label)}</option>`).join("");
+    return `<div class="field"><label>${label}</label><select data-f="${key}">${opts}</select>${help}</div>`;
+  }
+  const type=f.type==="password"?"password":f.type==="number"?"number":"text";
+  const attrs=[`data-f="${key}"`,`type="${type}"`];
+  if(f.type==="number"){attrs.push(`min="${f.min??1}"`,`max="${f.max??65535}"`);}
+  if(f.placeholder)attrs.push(`placeholder="${esc(f.placeholder)}"`);
+  if(f.default!==undefined&&f.default!=="")attrs.push(`value="${esc(f.default)}"`);
+  return `<div class="field"><label>${label}</label><input ${attrs.join(" ")}>${help}</div>`;
+}
+function renderInstallProtos(preset){
+  const box=document.getElementById("installProtos");
+  if(!box)return;
+  if(!lastStatus){setTimeout(()=>renderInstallProtos(preset),300);return;}
+  const want=(preset&&preset.protocols)||[];
+  box.innerHTML=lastStatus.protocols.map(p=>{
+    const on=(want.length?want.includes(p.key):p.default)?"checked":"";
+    return `<label class="proto"><input type="checkbox" data-key="${esc(p.key)}" ${on}><span class="name">${esc(p.label)}<br><span class="muted small">${esc(p.key)} · ${esc(p.engine)}</span></span><input type="number" min="1" max="65535" data-port="${esc(p.key)}" value="${esc(p.port||p.default_port)}"></label>`;
   }).join("");
 }
-function toggleArgoFields(){
-  const on=$("#argoSelect").value!=="";
-  $("#argoDomainBox").style.display=on?"flex":"none";
-  $("#argoTokenBox").style.display=on?"flex":"none";
+function openInstall(pid){
+  const p=PLUGINS.find(x=>x.id===pid);
+  if(!p||!p.install)return;
+  INSTALL.pid=pid;INSTALL.man=p;
+  const form=p.install.form||[];
+  document.getElementById("installTitle").textContent="安装 · "+p.name;
+  document.getElementById("installHint").textContent=p.install.hint||"表单由插件清单声明，面板统一渲染与校验。";
+  document.getElementById("installForm").innerHTML=form.map(installField).join("")||`<div class="small muted">该插件无需额外参数</div>`;
+  document.getElementById("installLog").textContent="-";
+  const preset=p.install.preset||{};
+  form.forEach(f=>{
+    if(f.type==="protocols"||preset[f.key]===undefined)return;
+    const el=document.querySelector(`#installForm [data-f="${f.key}"]`);
+    if(el)el.value=preset[f.key];
+  });
+  if(form.some(f=>f.type==="protocols"))renderInstallProtos(preset);
+  setTab("install");
+  document.querySelectorAll("nav a").forEach(a=>a.classList.remove("on"));
 }
-$("#argoSelect").onchange=toggleArgoFields;
-async function loadArgoDefaults(){
-  try{
-    const d=await api("/api/settings");
-    const a=d.argo||{};
-    if(a.domain&&!$("#argoDomain").value)$("#argoDomain").value=a.domain;
-    if(a.has_token&&!$("#argoToken").value)$("#argoToken").placeholder="已保存，留空沿用";
-  }catch(e){}
-}
-async function startJobPoll(){
-  if(jobTimer)return;
+function startInstallJobPoll(path){
+  if(INSTALL.timer)clearInterval(INSTALL.timer);
   const tick=async()=>{
-    let j;try{j=await api("/api/job");}catch(e){return;}
-    $("#applyLog").textContent=j.log||"等待输出…";
-    $("#statePill").textContent=j.running?"部署中":"运行中";
-    $("#statePill").className="pill "+(j.running?"":"ok");
-    if(!j.running){clearInterval(jobTimer);jobTimer=null;$("#applyBtn").disabled=false;toast(j.exit===0?"部署完成":"部署失败，退出码 "+j.exit);loadStatus();loadNodes();}
+    let j;try{j=await api(path);}catch(e){return;}
+    document.getElementById("installLog").textContent=j.log||"等待输出…";
+    if(!j.running){
+      clearInterval(INSTALL.timer);INSTALL.timer=null;
+      toast(j.exit===0?"安装完成":"安装失败，退出码 "+j.exit);
+      await loadPlugins();loadStatus();
+      if(j.exit===0)setTab("plugins");
+    }
   };
-  jobTimer=setInterval(tick,1200);
-  await tick();
+  INSTALL.timer=setInterval(tick,1200);
+  tick();
 }
-$("#applyBtn").onclick=async()=>{
-  if(!lastStatus)return;
-  const protocols=[],ports={};
-  document.querySelectorAll("#protoBox input[type=checkbox]").forEach(c=>{if(c.checked)protocols.push(c.dataset.key);});
-  if(!protocols.length){toast("至少选择一个节点");return;}
-  for(const k of protocols){const v=document.querySelector(`#protoBox input[data-port="${k}"]`).value;ports[k]=v;}
-  const body={protocols,ports,uuid:$("#uuidInput").value.trim(),name:$("#nameInput").value.trim(),argo:$("#argoSelect").value,warp:$("#warpSelect").value};
-  if(body.argo){
-    body.argo_domain=$("#argoDomain").value.trim();
-    body.argo_token=$("#argoToken").value.trim();
+async function submitInstall(){
+  const p=INSTALL.man;if(!p)return;
+  const form=p.install.form||[];
+  const values={};
+  form.forEach(f=>{
+    if(f.type==="protocols")return;
+    const el=document.querySelector(`#installForm [data-f="${f.key}"]`);
+    if(el)values[f.key]=el.value;
+  });
+  if(form.some(f=>f.type==="protocols")){
+    const protocols=[],ports={};
+    document.querySelectorAll("#installProtos input[type=checkbox]").forEach(c=>{if(c.checked)protocols.push(c.dataset.key);});
+    if(!protocols.length){toast("至少选择一个协议");return;}
+    protocols.forEach(k=>{ports[k]=document.querySelector(`#installProtos input[data-port="${k}"]`).value;});
+    values.protocols=protocols;values.ports=ports;
   }
-  if(!confirm("开始部署？现有节点会短暂中断。"))return;
-  $("#applyBtn").disabled=true;
-  try{await api("/api/apply",{method:"POST",body});$("#applyLog").textContent="任务已提交…";startJobPoll();}
-  catch(e){$("#applyBtn").disabled=false;toast("提交失败："+e.message);}
-};
+  if(!confirm(`开始安装「${p.name}」？现有服务可能短暂中断。`))return;
+  const btn=document.getElementById("installBtn");
+  btn.disabled=true;
+  document.getElementById("installLog").textContent="提交中…";
+  try{
+    const r=await api("/api/plugin/install",{method:"POST",body:{name:p.id,values}});
+    document.getElementById("installLog").textContent=r.output||r.message||"已提交";
+    toast(r.message||"已提交");
+    if(r.job_source==="apply")startInstallJobPoll("/api/job");
+    else if(r.job_source==="relay")startInstallJobPoll("/api/relay/job");
+    else{await loadPlugins();setTab("plugins");}
+  }catch(e){
+    document.getElementById("installLog").textContent="失败："+e.message;
+    toast("失败："+e.message);
+  }finally{btn.disabled=false;}
+}
+document.getElementById("installBtn").onclick=submitInstall;
+document.getElementById("installCancel").onclick=()=>setTab("plugins");
 async function loadSettings(){
   try{const d=await api("/api/settings");$("#settingsBox").textContent=JSON.stringify(d,null,2);}catch(e){$("#settingsBox").textContent="读取失败："+e.message;}
 }

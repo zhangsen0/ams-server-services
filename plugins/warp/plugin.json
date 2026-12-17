@@ -1,14 +1,42 @@
 {
   "id": "warp",
   "name": "WARP 出站",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "network",
   "description": "Cloudflare WARP 出站，缓解落地 IP 风控",
-  "requires": ["nodes"],
-  "probe": {"kind": "warp"},
-  "install": {"goto": "deploy"},
+  "requires": [
+    "nodes"
+  ],
+  "probe": {
+    "kind": "warp"
+  },
+  "install": {
+    "kind": "apply",
+    "form_ref": "nodes",
+    "preset": {
+      "warp": "sx",
+      "protocols": [
+        "vlpt",
+        "vxpt",
+        "hypt",
+        "arpt",
+        "vmpt"
+      ]
+    },
+    "hint": "复用节点安装表单，默认选中 WARP 出站"
+  },
   "actions": {
-    "uninstall": {"cmd": [["{{ams}}", "warp-remove", "--yes"]], "confirm": "warp", "label": "移除 WARP"}
+    "uninstall": {
+      "cmd": [
+        [
+          "{{ams}}",
+          "warp-remove",
+          "--yes"
+        ]
+      ],
+      "confirm": "warp",
+      "label": "移除 WARP"
+    }
   },
   "logs": []
 }

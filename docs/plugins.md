@@ -105,15 +105,52 @@ plugins/
 
 ## 5. install / actions（可执行动作）
 
-### 5.1 安装入口
+### 5.1 安装入口：声明表单，面板统一渲染
+
+面板没有固定的「部署」页。未安装插件的卡片点「安装」会打开**通用安装向导**，
+表单完全由 `install.form` 描述，渲染、校验、提交都是同一套代码——这就是安装表单的复用。
 
 ```json
-"install": {"goto": "deploy"}                 // 跳转到面板的部署向导（节点/Argo/WARP）
-"install": {"kind": "easytier", "default_port": 30168} // 调用 EasyTier 安装流程
-"install": {"cmd": [["{{prefix}}/example/install.sh"]]} // 直接执行（第三方插件）
+"install": {
+  "kind": "apply",
+  "form": [
+    {"key": "protocols", "type": "protocols", "label": "节点协议", "required": true},
+    {"key": "uuid", "type": "uuid", "label": "UUID", "placeholder": "留空自动生成"},
+    {"key": "argo", "type": "select", "label": "Argo 隧道", "default": "",
+     "options": [{"value": "", "label": "关闭"}, {"value": "vmpt", "label": "Vmess-ws"}]}
+  ]
+}
 ```
 
-未安装时卡片只显示「安装」按钮。
+复用其他插件的表单（避免重复维护）：
+
+```json
+"install": {"kind": "apply", "form_ref": "nodes", "preset": {"argo": "vmpt"},
+            "hint": "复用节点安装表单，默认选中 Vmess-ws 隧道"}
+```
+
+`preset` 会作为表单初值，用户在向导里仍可修改。
+
+#### 字段类型
+
+| type | 渲染 | 校验 |
+|---|---|---|
+| `text` | 单行输入 | `required` / `pattern` / 长度 ≤512 |
+| `password` | 密码框 | 同上 + 字符集限制 |
+| `number` | 数字输入 | `min` / `max`（默认 1–65535） |
+| `select` | 下拉 | 值必须在 `options` 内 |
+| `checkbox` | 复选框 | 布尔 |
+| `protocols` | 协议勾选 + 端口 | 复用 `lib/protocols.tsv`，交给 `ams apply` 校验 |
+
+#### 后端如何执行
+
+| `kind` | 行为 |
+|---|---|
+| `apply` | 表单值转成 `ams apply` 的 payload，走统一 job（日志在向导页轮询） |
+| `easytier` | 取 `et_port` 调 EasyTier 安装流程，返回 relay job |
+| `cmd` | 表单值替换到 `install.cmd` 的 `{{key}}`，逐个 argv 执行，不拼接 shell |
+
+已安装的插件拒绝再次安装；`cmd` 的表单值只作为独立 argv 传入，且限制在 `[A-Za-z0-9._:/=+@-]`。
 
 ### 5.2 动作
 

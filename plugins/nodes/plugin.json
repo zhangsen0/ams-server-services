@@ -1,21 +1,181 @@
 {
   "id": "nodes",
   "name": "节点内核",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "category": "network",
   "description": "Xray / Sing-box 节点，支持 VLESS、VMess、Hysteria2、TUIC 等协议",
-  "provides": ["xray", "sing-box"],
-  "probe": {"kind": "nodes"},
-  "panel": {"tabs": [{"id": "nodes", "label": "节点"}]},
-  "install": {"goto": "deploy"},
+  "provides": [
+    "xray",
+    "sing-box"
+  ],
+  "probe": {
+    "kind": "nodes"
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "nodes",
+        "label": "节点"
+      }
+    ]
+  },
+  "install": {
+    "kind": "apply",
+    "form": [
+      {
+        "key": "protocols",
+        "type": "protocols",
+        "label": "节点协议",
+        "required": true
+      },
+      {
+        "key": "uuid",
+        "type": "uuid",
+        "label": "UUID",
+        "placeholder": "留空自动生成"
+      },
+      {
+        "key": "name",
+        "type": "text",
+        "label": "节点名称前缀",
+        "placeholder": "可选",
+        "pattern": "^[A-Za-z0-9._-]{1,32}$"
+      },
+      {
+        "key": "argo",
+        "type": "select",
+        "label": "Argo 隧道",
+        "default": "",
+        "options": [
+          {
+            "value": "",
+            "label": "关闭"
+          },
+          {
+            "value": "vmpt",
+            "label": "Vmess-ws"
+          },
+          {
+            "value": "vwpt",
+            "label": "Vless-ws-enc"
+          },
+          {
+            "value": "vxpt",
+            "label": "Vless-xhttp-enc"
+          }
+        ]
+      },
+      {
+        "key": "argo_domain",
+        "type": "text",
+        "label": "固定隧道域名",
+        "placeholder": "例如 argo.example.com",
+        "help": "留空 = 临时 trycloudflare 域名"
+      },
+      {
+        "key": "argo_token",
+        "type": "password",
+        "label": "隧道 Token",
+        "placeholder": "留空沿用已保存的 Token",
+        "help": "固定域名必须同时有域名和 Token"
+      },
+      {
+        "key": "warp",
+        "type": "select",
+        "label": "WARP 出站",
+        "default": "",
+        "options": [
+          {
+            "value": "",
+            "label": "关闭"
+          },
+          {
+            "value": "sx",
+            "label": "WARP s（IPv4+IPv6）"
+          },
+          {
+            "value": "s4",
+            "label": "WARP 4（仅 IPv4）"
+          },
+          {
+            "value": "s6",
+            "label": "WARP 6（仅 IPv6）"
+          }
+        ]
+      }
+    ]
+  },
   "actions": {
-    "start": [["{{ams}}", "start", "xr"], ["{{ams}}", "start", "sb"]],
-    "stop": [["{{ams}}", "stop", "xr"], ["{{ams}}", "stop", "sb"]],
-    "restart": [["{{ams}}", "restart", "xr"], ["{{ams}}", "restart", "sb"]],
-    "uninstall": {"cmd": [["{{ams}}", "nodes-remove", "--yes"]], "confirm": "nodes", "label": "卸载节点"}
+    "start": [
+      [
+        "{{ams}}",
+        "start",
+        "xr"
+      ],
+      [
+        "{{ams}}",
+        "start",
+        "sb"
+      ]
+    ],
+    "stop": [
+      [
+        "{{ams}}",
+        "stop",
+        "xr"
+      ],
+      [
+        "{{ams}}",
+        "stop",
+        "sb"
+      ]
+    ],
+    "restart": [
+      [
+        "{{ams}}",
+        "restart",
+        "xr"
+      ],
+      [
+        "{{ams}}",
+        "restart",
+        "sb"
+      ]
+    ],
+    "uninstall": {
+      "cmd": [
+        [
+          "{{ams}}",
+          "nodes-remove",
+          "--yes"
+        ]
+      ],
+      "confirm": "nodes",
+      "label": "卸载节点"
+    }
   },
   "logs": [
-    {"label": "Xray", "path": "/var/log/ams/xr.log"},
-    {"label": "Sing-box", "path": "/var/log/ams/sb.log"}
+    {
+      "label": "Xray",
+      "path": "/var/log/ams/xr.log"
+    },
+    {
+      "label": "Sing-box",
+      "path": "/var/log/ams/sb.log"
+    }
+  ],
+  "services": [
+    {
+      "name": "xr",
+      "label": "Xray",
+      "unit": "xr",
+      "match": "/agsbx/xray"
+    },
+    {
+      "name": "sb",
+      "label": "Sing-box",
+      "unit": "sb",
+      "match": "/agsbx/sing-box"
+    }
   ]
 }

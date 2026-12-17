@@ -1,20 +1,91 @@
 {
   "id": "easytier",
   "name": "EasyTier 中继",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "category": "network",
   "description": "自建 P2P 组网中继，面板内置概览、对端、路由、模板与自检",
-  "probe": {"kind": "easytier"},
-  "panel": {"tabs": [{"id": "relay", "label": "EasyTier"}]},
-  "install": {"kind": "easytier", "port_key": "et_port", "default_port": 30168},
+  "probe": {
+    "kind": "easytier"
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "relay",
+        "label": "EasyTier"
+      }
+    ]
+  },
+  "install": {
+    "kind": "easytier",
+    "form": [
+      {
+        "key": "et_port",
+        "type": "number",
+        "label": "中继端口（TCP+UDP）",
+        "default": 30168,
+        "min": 1,
+        "max": 65535,
+        "required": true
+      },
+      {
+        "key": "public_domain",
+        "type": "text",
+        "label": "对外域名",
+        "placeholder": "例如 relay.example.com",
+        "help": "用于生成客户端接入模板，可留空"
+      }
+    ]
+  },
   "actions": {
-    "start": [["{{ams}}", "start", "et"]],
-    "stop": [["{{ams}}", "stop", "et"]],
-    "restart": [["{{ams}}", "restart", "et"]],
-    "uninstall": {"cmd": [["{{ams}}", "easytier-remove", "--yes"]], "confirm": "easytier", "label": "卸载 EasyTier"}
+    "start": [
+      [
+        "{{ams}}",
+        "start",
+        "et"
+      ]
+    ],
+    "stop": [
+      [
+        "{{ams}}",
+        "stop",
+        "et"
+      ]
+    ],
+    "restart": [
+      [
+        "{{ams}}",
+        "restart",
+        "et"
+      ]
+    ],
+    "uninstall": {
+      "cmd": [
+        [
+          "{{ams}}",
+          "easytier-remove",
+          "--yes"
+        ]
+      ],
+      "confirm": "easytier",
+      "label": "卸载 EasyTier"
+    }
   },
   "logs": [
-    {"label": "core.log", "path": "{{et_home}}/logs/core.log"},
-    {"label": "etmgr.log", "path": "{{et_home}}/logs/etmgr.log"}
+    {
+      "label": "core.log",
+      "path": "{{et_home}}/logs/core.log"
+    },
+    {
+      "label": "etmgr.log",
+      "path": "{{et_home}}/logs/etmgr.log"
+    }
+  ],
+  "services": [
+    {
+      "name": "et",
+      "label": "EasyTier 中继",
+      "unit": "et",
+      "match": "easytier/bin/easytier-core"
+    }
   ]
 }
