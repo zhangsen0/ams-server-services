@@ -1,0 +1,902 @@
+#!/usr/bin/env bash
+# ams - 小内存服务器节点/面板统一入口
+# 用法：ams <apply|status|start|stop|restart|logs|nodes|sub|uninstall|version>
+set -Eeuo pipefail
+
+PREFIX="${AMS_PREFIX:-/opt/ams}"
+CONF="${AMS_CONF:-/etc/ams/nodes.env}"
+LOG_DIR="${AMS_LOG_DIR:-/var/log/ams}"
+AGS_HOME="${AGS_HOME:-${HOME:-/root}/agsbx}"
+VENDOR="$PREFIX/vendor/argosbx/argosbx.sh"
+TABLE="$PREFIX/lib/protocols.tsv"
+PANEL_ENV="${AMS_PANEL_ENV:-/etc/ams/panel.env}"
+ET_ENV_FILE="${AMS_ET_ENV:-/etc/ams/easytier.env}"
+ET_HOME="${ET_HOME:-$PREFIX/easytier}"
+BIN_TABLE="$PREFIX/lib/binaries.tsv"
+SOURCES_ENV="${AMS_SOURCES_ENV:-/etc/ams/sources.env}"
+
+die() { echo "错误：$*" >&2; exit 1; }
+log() { echo "[ams] $*"; }
+warn() { echo "[ams] 注意：$*" >&2; }
+need_root() { [[ "$(id -u)" == "0" ]] || die "需要 root 权限"; }
+has_systemd() { command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; }
+
+# 私有 GitHub release 下载支持（自建源常见形态）
+[[ -f "$PREFIX/lib/gh_fetch.sh" ]] && . "$PREFIX/lib/gh_fetch.sh"
+
+table_keys() { awk -F'\t' 'NF>=7 && $1 !~ /^#/ {print $1}' "$TABLE"; }
+
+table_field() {
+    awk -F'\t' -v k="$1" -v n="$2" '$1==k {print $n}' "$TABLE"
+}
+
+key_exists() { [[ -n "$(table_field "$1" 1)" ]]; }
+label_of() { table_field "$1" 2; }
+port_file_of() { table_field "$1" 4; }
+default_port_of() { table_field "$1" 5; }
+
+default_protocols() {
+    awk -F'\t' '$6==1 {printf "%s ", $1}' "$TABLE"
+}
+
+actual_port() {
+    local f="$AGS_HOME/$(port_file_of "$1")"
+    [[ -s "$f" ]] && tr -dc '0-9' <"$f"
+}
+
+valid_port() {
+    [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 ))
+}
+
+valid_uuid() {
+    [[ "$1" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
+}
+
+host_arch() {
+    case "$(uname -m)" in
+        x86_64|amd64)  echo amd64 ;;
+        aarch64|arm64) echo arm64 ;;
+        *)             uname -m ;;
+    esac
+}
+
+load_sources() {
+    [[ -f "$SOURCES_ENV" ]] || return 0
+    # shellcheck disable=SC1090
+    set -a; . "$SOURCES_ENV"; set +a
+}
+
+source_default() {
+    load_sources
+    echo "${AMS_SOURCE:-${AMS_SOURCE_DEFAULT:-upstream}}"
+}
+
+# 源名 -> "kind location"；kind: upstream | http | dir
+source_spec() {
+    load_sources
+    case "$1" in
+        upstream)           echo "upstream" ;;
+        self)               echo "http ${AMS_SOURCE_SELF_BASE:-}" ;;
+        custom)             echo "http ${AMS_SOURCE_CUSTOM_BASE:-}" ;;
+        offline)            echo "dir ${AMS_SOURCE_OFFLINE_DIR:-$PREFIX/vendor/bin}" ;;
+        http://*|https://*) echo "http $1" ;;
+        /*)                 echo "dir $1" ;;
+        *)                  return 1 ;;
+    esac
+}
+
+fetch_url() { # url out
+    load_sources
+    local auth=0
+    # 私有 release：github.com/.../releases/download/... 带 token 也会 404，必须走 API asset 端点
+    if declare -F gh_download >/dev/null 2>&1; then
+        local rc=0
+        gh_download "$1" "$2" || rc=$?
+        case "$rc" in
+            0) return 0 ;;
+            2) : ;;                       # 不适用，走普通下载
+            *) return 1 ;;                # 适用但失败：不要静默回退
+        esac
+    fi
+    if [[ -n "${AMS_SOURCE_TOKEN:-}" ]] && [[ "$1" == https://github.com/* || "$1" == https://api.github.com/* ]]; then
+        auth=1
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        if (( auth )); then
+            curl -fsSL --max-time 600 -H "Authorization: Bearer ${AMS_SOURCE_TOKEN}" \
+                 -H "Accept: application/octet-stream" -o "$2" "$1"
+        else
+            curl -fsSL --max-time 600 -o "$2" "$1"
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        if (( auth )); then
+            wget -q -T 600 --header="Authorization: Bearer ${AMS_SOURCE_TOKEN}" -O "$2" "$1"
+        else
+            wget -q -T 600 -O "$2" "$1"
+        fi
+    else
+        return 127
+    fi
+}
+
+sha_ok() { # file 期望值
+    [[ -n "$2" && -f "$1" ]] || return 1
+    local got
+    got="$(sha256sum "$1" | awk '{print $1}')"
+    [[ "$got" == "$2" ]]
+}
+
+# 按源把内核二进制放到位（已存在则跳过，不覆盖）
+# 用法：bins_stage <源> [agsbx|et]：上游源直接返回（交给 argosbx / easytier 自行下载）
+bins_stage() {
+    local source="$1" only="${2:-}" require="${3:-}" arch spec kind loc
+    local id section rel arch_col name sha dest tmp core cli staged=0 skipped=0
+    [[ -f "$BIN_TABLE" ]] || die "缺少内核清单：$BIN_TABLE（请重新运行 install.sh）"
+    spec="$(source_spec "$source")" || die "未知内核源：$source（可选 upstream / self / custom / offline，或 http(s):// 地址、绝对目录）"
+    kind="${spec%% *}"; loc="${spec#* }"
+    [[ "$kind" == "upstream" ]] && return 0
+    if [[ "$kind" == "http" && -z "${loc// /}" ]]; then
+        die "内核源 $source 未配置地址（在 $SOURCES_ENV 设置 AMS_SOURCE_SELF_BASE / AMS_SOURCE_CUSTOM_BASE）"
+    fi
+    if [[ "$kind" == "dir" && ! -d "$loc" ]]; then
+        die "离线内核目录不存在：$loc"
+    fi
+    arch="$(host_arch)"
+    while IFS=$'\t' read -r id section rel arch_col name sha; do
+        [[ -z "$id" || "$id" == \#* ]] && continue
+        [[ "$arch_col" == "$arch" ]] || continue
+        [[ -n "$only" && "$section" != "$only" ]] && continue
+        if [[ -n "$require" && ",$require," != *",$id,"* ]]; then
+            continue
+        fi
+        case "$section" in
+            agsbx) dest="$AGS_HOME/$rel" ;;
+            et)    dest="$ET_HOME/$rel" ;;
+            *)     continue ;;
+        esac
+        if [[ -f "$dest" ]]; then
+            skipped=$((skipped + 1)); continue
+        fi
+        tmp="$(mktemp)"; chmod 600 "$tmp"
+        if [[ "$kind" == "dir" ]]; then
+            [[ -f "$loc/$name" ]] || { rm -f "$tmp"; die "离线源缺少 $name（目录 $loc）"; }
+            cp -f "$loc/$name" "$tmp"
+            if [[ -z "$sha" && -f "$loc/$name.sha256" ]]; then
+                sha="$(awk 'NR==1{print $1}' "$loc/$name.sha256")"
+            fi
+        else
+            fetch_url "${loc%/}/$name" "$tmp" || {
+                rm -f "$tmp"
+                if [[ -z "${AMS_SOURCE_TOKEN:-}" && "$loc" == *github.com/* ]]; then
+                    die "从 $loc 下载 $name 失败（私有 release 需配置 AMS_SOURCE_TOKEN：安装时 --source-token，或面板 设置 → 内核源）"
+                fi
+                die "从 $loc 下载 $name 失败"
+            }
+            if [[ -z "$sha" ]]; then
+                if fetch_url "${loc%/}/$name.sha256" "$tmp.sha" 2>/dev/null; then
+                    sha="$(awk 'NR==1{print $1}' "$tmp.sha")"
+                fi
+                rm -f "$tmp.sha"
+            fi
+        fi
+        if [[ -n "$sha" ]]; then
+            sha_ok "$tmp" "$sha" || { rm -f "$tmp"; die "$name 的 sha256 校验失败"; }
+            log "校验通过：$name"
+        else
+            warn "$name 未固定 sha256（建议在 $BIN_TABLE 填写，或同目录放 $name.sha256）"
+        fi
+        install -d -m 0755 "$(dirname "$dest")"
+        if [[ "$name" == *.zip ]]; then
+            mkdir -p "$tmp.d"
+            python3 - "$tmp" "$tmp.d" <<'UNZIP'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+UNZIP
+            core="$(find "$tmp.d" -type f -name easytier-core | head -1)"
+            cli="$(find "$tmp.d" -type f -name easytier-cli | head -1)"
+            [[ -n "$core" ]] || { rm -rf "$tmp" "$tmp.d"; die "压缩包 $name 内未找到 easytier-core"; }
+            install -m 0755 "$core" "$dest"
+            [[ -n "$cli" ]] && install -m 0755 "$cli" "$(dirname "$dest")/easytier-cli"
+            rm -rf "$tmp.d"
+        else
+            install -m 0755 "$tmp" "$dest"
+        fi
+        rm -f "$tmp"
+        staged=$((staged + 1))
+    done < <(awk -F'\t' -v a="$arch" 'NF>=5 && $1 !~ /^#/ && $4==a {print}' "$BIN_TABLE")
+    log "内核源 $source：新放入 $staged 个，已存在 $skipped 个（架构 $arch）"
+}
+
+cmd_bins() {
+    local action="${1:-list}"; shift || true
+    case "$action" in
+        list)
+            load_sources
+            local arch id section rel arch_col name sha dest
+            arch="$(host_arch)"
+            echo "默认内核源：$(source_default)"
+            echo "源配置：$SOURCES_ENV"
+            echo "  自建(self) ：${AMS_SOURCE_SELF_BASE:-<未配置>}"
+            echo "  自定义(custom)：${AMS_SOURCE_CUSTOM_BASE:-<未配置>}"
+            echo "  离线(offline)：${AMS_SOURCE_OFFLINE_DIR:-$PREFIX/vendor/bin}"
+            echo "------------------------------------------------------------"
+            printf '%-12s %-6s %-44s %s\n' "ID" "ARCH" "目标路径" "状态"
+            while IFS=$'\t' read -r id section rel arch_col name sha; do
+                [[ -z "$id" || "$id" == \#* ]] && continue
+                [[ "$arch_col" == "$arch" ]] || continue
+                case "$section" in
+                    agsbx) dest="$AGS_HOME/$rel" ;;
+                    et)    dest="$ET_HOME/$rel" ;;
+                    *)     continue ;;
+                esac
+                if [[ -f "$dest" ]]; then
+                    printf '%-12s %-6s %-44s %s\n' "$id" "$arch_col" "$dest" "已就位"
+                else
+                    printf '%-12s %-6s %-44s %s\n' "$id" "$arch_col" "$dest" "缺失"
+                fi
+            done < <(awk -F'\t' -v a="$arch" 'NF>=5 && $1 !~ /^#/ && $4==a {print}' "$BIN_TABLE")
+            ;;
+        stage)
+            local src="" only="" require=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --source) src="${2:-}"; shift 2 ;;
+                    --only)   only="${2:-}"; shift 2 ;;
+                    --require) require="${2:-}"; shift 2 ;;
+                    *) die "bins stage 未知参数：$1" ;;
+                esac
+            done
+            src="${src:-$(source_default)}"
+            bins_stage "$src" "$only" "$require"
+            ;;
+        -h|--help|help|"") usage ;;
+        *) die "bins 用法：ams bins list | ams bins stage [--source SRC] [--only agsbx|et]" ;;
+    esac
+}
+
+load_conf() {
+    [[ -f "$CONF" ]] || return 0
+    # shellcheck disable=SC1090
+    set -a; . "$CONF"; set +a
+    AMS_PROTOCOLS="${AMS_PROTOCOLS:-}"
+    AMS_PORTS="${AMS_PORTS:-}"
+    AMS_UUID="${AMS_UUID:-}"
+    AMS_NAME="${AMS_NAME:-}"
+    AMS_ARGO="${AMS_ARGO:-}"
+    AMS_ARGO_DOMAIN="${AMS_ARGO_DOMAIN:-}"
+    AMS_ARGO_TOKEN="${AMS_ARGO_TOKEN:-}"
+    AMS_WARP="${AMS_WARP:-}"
+}
+
+save_conf() {
+    local protocols="$1" ports="$2" uuid="$3" name="$4" argo="$5" adomain="$6" atoken="$7" warp="$8"
+    install -d -m 0700 /etc/ams
+    umask 077
+    {
+        printf 'AMS_PROTOCOLS=%q\n' "$protocols"
+        printf 'AMS_PORTS=%q\n' "$ports"
+        printf 'AMS_UUID=%q\n' "$uuid"
+        printf 'AMS_NAME=%q\n' "$name"
+        printf 'AMS_ARGO=%q\n' "$argo"
+        printf 'AMS_ARGO_DOMAIN=%q\n' "$adomain"
+        printf 'AMS_ARGO_TOKEN=%q\n' "$atoken"
+        printf 'AMS_WARP=%q\n' "$warp"
+    } >"$CONF"
+    chmod 600 "$CONF"
+}
+
+port_from_conf() {
+    local key="$1" item
+    for item in ${AMS_PORTS:-}; do
+        [[ "${item%%=*}" == "$key" ]] && { echo "${item#*=}"; return 0; }
+    done
+    return 1
+}
+
+port_from_arg() {
+    local key="$1" item
+    for item in ${ports_arg:-}; do
+        if [[ "${item%%=*}" == "$key" ]]; then
+            echo "${item#*=}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 为 xr/sb/argo 增加内存上限与自动重启（不覆盖上游 unit，只加 drop-in）
+ensure_units() {
+    has_systemd || return 0
+    [[ "$(id -u)" == "0" ]] || return 0
+    [[ "${AMS_SKIP_UNITS:-0}" == "1" ]] && return 0
+    local unit limit high max changed=0 tmp
+    for unit in xr sb argo; do
+        case "$unit" in
+            xr|sb) limit="32MiB"; high="40M"; max="56M" ;;
+            argo)  limit="24MiB"; high="28M"; max="40M" ;;
+        esac
+        install -d "/etc/systemd/system/${unit}.service.d"
+        tmp="$(mktemp)"
+        cat >"$tmp" <<EOF
+# 由 ams 生成：小内存保护
+[Service]
+Environment=GOMEMLIMIT=${limit}
+MemoryHigh=${high}
+MemoryMax=${max}
+Restart=always
+RestartSec=3
+EOF
+        if ! cmp -s "$tmp" "/etc/systemd/system/${unit}.service.d/ams-memory.conf"; then
+            install -m 0644 "$tmp" "/etc/systemd/system/${unit}.service.d/ams-memory.conf"
+            changed=1
+        fi
+        rm -f "$tmp"
+    done
+    if (( changed )); then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        for unit in xr sb argo; do
+            systemctl is-active --quiet "$unit" 2>/dev/null && systemctl restart "$unit" >/dev/null 2>&1 || true
+        done
+    fi
+}
+
+cmd_apply() {
+    need_root
+    [[ -x "$VENDOR" || -f "$VENDOR" ]] || die "找不到 argosbx：$VENDOR"
+
+    local protocols="" ports_arg="" uuid_arg="" name_arg=""
+    local argo_arg="" adomain_arg="" atoken_arg="" warp_arg=""
+    local dry_run=0 argo_clear=0 warp_clear=0 source_arg=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --protocols)   protocols="${2:-}"; shift 2 ;;
+            --port)        [[ "${2:-}" == *=* ]] || die "--port 需要 key=端口"; ports_arg+="${2} "; shift 2 ;;
+            --uuid)        uuid_arg="${2:-}"; shift 2 ;;
+            --name)        name_arg="${2:-}"; shift 2 ;;
+            --argo)        argo_arg="${2:-}"; argo_clear=0; shift 2 ;;
+            --no-argo)     argo_clear=1; shift ;;
+            --argo-domain) adomain_arg="${2:-}"; shift 2 ;;
+            --argo-token)  atoken_arg="${2:-}"; shift 2 ;;
+            --warp)        warp_arg="${2:-}"; warp_clear=0; shift 2 ;;
+            --no-warp)     warp_clear=1; shift ;;
+            --source)      source_arg="${2:-}"; shift 2 ;;
+            --dry-run)     dry_run=1; shift ;;
+            -h|--help)     usage; exit 0 ;;
+            *)             die "未知参数：$1" ;;
+        esac
+    done
+
+    load_conf
+    protocols="${protocols:-${AMS_PROTOCOLS:-$(default_protocols)}}"
+    protocols="${protocols//,/ }"
+    protocols="$(echo "$protocols" | xargs)"
+    [[ -n "$protocols" ]] || die "至少选择一个节点协议"
+
+    local -a PLIST=()
+    for key in $protocols; do
+        key_exists "$key" || die "未知协议：$key（可选：$(table_keys | xargs)）"
+        [[ " ${PLIST[*]} " == *" $key "* ]] || PLIST+=("$key")
+    done
+    protocols="${PLIST[*]}"
+
+    local -A chosen=()
+    local key port
+    local ports_out=""
+    for key in $protocols; do
+        port=""
+        port="$(port_from_arg "$key" || true)"
+        port="${port:-$(port_from_conf "$key" || true)}"
+        port="${port:-$(default_port_of "$key")}"
+        valid_port "$port" || die "协议 $key 的端口无效：$port"
+        chosen[$key]="$port"
+        ports_out+="$key=$port "
+    done
+
+    # 端口去重（同号 TCP/UDP 也不允许，避免 hy2 跳跃端口冲突）
+    local -A used_ports=()
+    for key in $protocols; do
+        port="${chosen[$key]}"
+        [[ -n "${used_ports[$port]:-}" ]] && die "端口 $port 被重复使用（${used_ports[$port]} 与 $key）"
+        used_ports[$port]="$key"
+    done
+
+    local uuid="${uuid_arg:-${AMS_UUID:-}}"
+    if [[ -n "$uuid" ]]; then
+        valid_uuid "$uuid" || die "UUID 格式不正确"
+    elif [[ -s "$AGS_HOME/uuid" ]]; then
+        uuid="$(cat "$AGS_HOME/uuid")"
+    fi
+
+    local name="${name_arg:-${AMS_NAME:-}}"
+    if [[ -n "$name" ]]; then
+        [[ "$name" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "节点名称前缀只能包含字母、数字、点、下划线、连字符（≤32）"
+    fi
+
+    local argo adomain atoken warp
+    if (( argo_clear )); then
+        argo=""; adomain=""; atoken=""
+    elif [[ -n "$argo_arg" ]]; then
+        argo="$argo_arg"; adomain="$adomain_arg"; atoken="$atoken_arg"
+    else
+        argo="${AMS_ARGO:-}"; adomain="${AMS_ARGO_DOMAIN:-}"; atoken="${AMS_ARGO_TOKEN:-}"
+    fi
+    if (( warp_clear )); then
+        warp=""
+    elif [[ -n "$warp_arg" ]]; then
+        warp="$warp_arg"
+    else
+        warp="${AMS_WARP:-}"
+    fi
+    if [[ -n "$argo" ]]; then
+        [[ "$argo" == "vmpt" || "$argo" == "vwpt" || "$argo" == "vxpt" ]] || die "--argo 只支持 vmpt / vwpt / vxpt"
+        [[ " $protocols " == *" $argo "* ]] || die "Argo 所用的协议 $argo 未被选中"
+        if [[ -n "$adomain" || -n "$atoken" ]]; then
+            [[ -n "$adomain" && -n "$atoken" ]] || die "固定 Argo 隧道必须同时提供域名和 Token"
+            [[ "$adomain" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || die "Argo 域名格式不正确"
+            [[ "$atoken" =~ ^[A-Za-z0-9._~+/=-]{1,4096}$ ]] || die "Argo Token 含非法字符"
+        fi
+    else
+        adomain=""; atoken=""
+    fi
+
+    local envargs=(-u sub -u subid -u subpt -u agqc -u cfip -u ippz -u alns -u hyjpt -u oap
+                   -u uuid -u name -u warp -u argo -u agn -u agk)
+    for key in $(table_keys); do envargs+=(-u "$key"); done
+    for key in $protocols; do envargs+=("$key=${chosen[$key]}"); done
+    [[ -n "$uuid" ]] && envargs+=("uuid=$uuid")
+    [[ -n "$name" ]] && envargs+=("name=$name")
+    [[ -n "$warp" ]] && envargs+=("warp=$warp")
+    if [[ -n "$argo" ]]; then
+        envargs+=("argo=$argo")
+        [[ -n "$adomain" ]] && envargs+=("agn=$adomain")
+        [[ -n "$atoken" ]] && envargs+=("agk=$atoken")
+    fi
+
+    if (( dry_run )); then
+        echo "[dry-run] 将执行："
+        printf '  env'
+        printf ' %q' "${envargs[@]}"
+        printf ' bash %q rep\n' "$VENDOR"
+        echo "[dry-run] 内核源：${source_arg:-$(source_default)}"
+        echo "[dry-run] 配置：$CONF"
+        exit 0
+    fi
+
+    local kernel_source
+    kernel_source="${source_arg:-$(source_default)}"
+    export AMS_SOURCE="$kernel_source"
+    if [[ "$kernel_source" != "upstream" ]]; then
+        local need="" eng
+        for key in $protocols; do
+            eng="$(table_field "$key" 3)"
+            case "$eng" in
+                xray)     need+="xray," ;;
+                singbox)  need+="sing-box," ;;
+                auto)     need+="xray,sing-box," ;;
+            esac
+        done
+        [[ -n "$argo" ]] && need+="cloudflared,"
+        need="${need%,}"
+        bins_stage "$kernel_source" agsbx "$need"
+    fi
+
+    save_conf "$protocols" "$ports_out" "$uuid" "$name" "$argo" "$adomain" "$atoken" "$warp"
+
+    install -d -m 0755 "$LOG_DIR"
+    log "开始部署：$protocols（内核源 $kernel_source）"
+    log "端口：$ports_out"
+    [[ -n "$argo" ]] && log "Argo 隧道：$argo ${adomain:+(固定域名 $adomain)}"
+
+    if [[ -n "${AMS_JOB_LOG:-}" ]]; then
+        exec >>"$AMS_JOB_LOG" 2>&1
+        echo "==== $(date '+%F %T') apply: $protocols ===="
+    fi
+
+    mkdir -p "$AGS_HOME"
+    ( cd "$AGS_HOME" && env "${envargs[@]}" bash "$VENDOR" rep )
+    local rc=$?
+
+    ensure_units
+    if [[ $rc -ne 0 ]]; then
+        log "部署未成功，退出码 $rc"
+        exit "$rc"
+    fi
+    log "部署完成。节点："
+    cmd_nodes
+}
+
+cmd_status() {
+    load_conf
+    echo "AMS 小服务器节点状态"
+    echo "============================================================"
+    printf '%-7s %-32s %-10s %s\n' "KEY" "协议" "端口" "状态"
+    local key port any=0
+    for key in $(table_keys); do
+        port="$(actual_port "$key" || true)"
+        [[ -n "$port" ]] || continue
+        any=1
+        printf '%-7s %-32s %-10s %s\n' "$key" "$(label_of "$key")" "$port" "已配置"
+    done
+    (( any )) || echo "（尚未部署节点，运行 ams apply）"
+    echo "------------------------------------------------------------"
+    local svc state units=(xr sb argo ams-panel)
+    # etmgr 管理页已并入 ams 面板，不再单独作为服务出现
+    [[ -f "$ET_ENV_FILE" ]] && units+=(et)
+    for svc in "${units[@]}"; do
+        if has_systemd; then
+            state="$(systemctl is-active "$svc" 2>/dev/null || true)"
+        else
+            # 无 systemd：按进程判断（OpenVZ/LXC/容器）
+            local pat=""
+            case "$svc" in
+                xr)        pat="$AGS_HOME/xray" ;;
+                sb)        pat="$AGS_HOME/sing[-]box" ;;
+                argo)      pat="$AGS_HOME/cloudflared" ;;
+                ams-panel) pat="$PREFIX/panel/panel[.]py" ;;
+                et)        pat="$ET_HOME/bin/easytier[-]core" ;;
+                etmgr)     pat="etmg[r][.]py" ;;
+            esac
+            if [[ -n "$pat" ]] && pgrep -f "$pat" >/dev/null 2>&1; then
+                state="active"
+            else
+                state="inactive"
+            fi
+        fi
+        printf '%-10s %s\n' "$svc" "${state:-unknown}"
+    done
+    echo "------------------------------------------------------------"
+    free -m 2>/dev/null | awk 'NR<=2'
+}
+
+svc_unit() {
+    case "$1" in
+        xr|sb|argo|ams-panel|et|etmgr) echo "$1" ;;
+        panel) echo "ams-panel" ;;
+        easytier) echo "et" ;;
+        all) echo "" ;;
+        *) die "未知服务：$1（xr/sb/argo/panel/all）" ;;
+    esac
+}
+
+cmd_service() {
+    local action="$1" target="${2:-all}"
+    need_root
+    local unit
+    unit="$(svc_unit "$target")"
+
+    if has_systemd; then
+        if [[ "$target" == "all" ]]; then
+            local any=0
+            for unit in xr sb argo ams-panel; do
+                if systemctl cat "$unit" >/dev/null 2>&1; then
+                    any=1
+                    systemctl "$action" "$unit" >/dev/null 2>&1 || true
+                    echo "$unit: $(systemctl is-active "$unit" 2>/dev/null || true)"
+                fi
+            done
+            (( any )) && return
+        elif systemctl cat "$unit" >/dev/null 2>&1; then
+            systemctl "$action" "$unit"
+            return
+        fi
+    fi
+
+    # 无 systemd 的 OpenVZ/LXC 兜底
+    case "$target" in
+        xr|all)
+            if [[ "$action" == "stop" || "$action" == "restart" ]]; then pkill -f 'agsbx/xray' 2>/dev/null || true; fi
+            if [[ "$action" == "start" || "$action" == "restart" ]]; then
+                nohup "$AGS_HOME/xray" run -c "$AGS_HOME/xr.json" >/dev/null 2>&1 &
+            fi
+            ;;
+        sb)
+            if [[ "$action" == "stop" || "$action" == "restart" ]]; then pkill -f 'agsbx/sing-box' 2>/dev/null || true; fi
+            if [[ "$action" == "start" || "$action" == "restart" ]]; then
+                nohup "$AGS_HOME/sing-box" run -c "$AGS_HOME/sb.json" >/dev/null 2>&1 &
+            fi
+            ;;
+        argo)
+            if [[ "$action" == "stop" || "$action" == "restart" ]]; then pkill -f 'agsbx/cloudflared' 2>/dev/null || true; fi
+            if [[ "$action" == "start" || "$action" == "restart" ]]; then
+                if [[ -s "$AGS_HOME/sbargotoken.log" ]]; then
+                    nohup "$AGS_HOME/cloudflared" tunnel --no-autoupdate --edge-ip-version auto \
+                        --protocol http2 run --token "$(cat "$AGS_HOME/sbargotoken.log")" >/dev/null 2>&1 &
+                else
+                    nohup "$AGS_HOME/cloudflared" tunnel --url "http://localhost:$(cat "$AGS_HOME/argoport.log" 2>/dev/null)" \
+                        --edge-ip-version auto --no-autoupdate --protocol http2 >"$AGS_HOME/argo.log" 2>&1 &
+                fi
+            fi
+            ;;
+        panel)
+            if [[ "$action" == "start" || "$action" == "restart" ]]; then
+                pkill -f "$PREFIX/panel/panel.py" 2>/dev/null || true
+                sleep 0.5
+                mkdir -p "$LOG_DIR"
+                AMS_PANEL_ENV="$PANEL_ENV" setsid nohup python3 -S "$PREFIX/panel/panel.py" \
+                    >>"$LOG_DIR/panel.log" 2>&1 &
+                echo $! >/run/ams-panel.pid
+                echo "panel 已启动（pid $(cat /run/ams-panel.pid)），日志 $LOG_DIR/panel.log"
+            else
+                [[ -f /run/ams-panel.pid ]] && kill "$(cat /run/ams-panel.pid)" 2>/dev/null || true
+                pkill -f "$PREFIX/panel/panel.py" 2>/dev/null || true
+                rm -f /run/ams-panel.pid
+                echo "panel 已停止"
+            fi
+            ;;
+        et|etmgr)
+            # EasyTier 用自带 etctl（自动识别 systemd / nohup）
+            [[ -x "$ET_HOME/etctl" ]] || die "EasyTier 未安装：$ET_HOME/etctl 不存在"
+            if [[ "$action" == "stop" ]]; then
+                "$ET_HOME/etctl" stop
+            elif [[ "$target" == "et" ]]; then
+                pgrep -f "$ET_HOME/bin/easytier[-]core" >/dev/null || "$ET_HOME/etctl" start
+                echo "et: $(pgrep -f "$ET_HOME/bin/easytier[-]core" >/dev/null && echo active || echo inactive)"
+            else
+                pgrep -f 'etmg[r]\.py' >/dev/null || "$ET_HOME/etctl" start
+                echo "etmgr: $(pgrep -f 'etmg[r]\.py' >/dev/null && echo active || echo inactive)"
+            fi
+            ;;
+    esac
+}
+
+cmd_logs() {
+    local name="${1:-xr}" n="${2:-80}" unit file
+    unit="$(svc_unit "$name")"
+    if has_systemd && systemctl cat "$unit" >/dev/null 2>&1; then
+        journalctl -u "$unit" -n "$n" --no-pager -o cat 2>/dev/null && return
+    fi
+    case "$name" in
+        argo) file="$AGS_HOME/argo.log" ;;
+        et) file="$ET_HOME/logs/core.log" ;;
+        etmgr) file="$ET_HOME/logs/etmgr.log" ;;
+        panel) file="$LOG_DIR/panel.log" ;;
+        *) file="$LOG_DIR/$name.log" ;;
+    esac
+    [[ -f "$file" ]] && tail -n "$n" "$file" || echo "没有可用日志（$name）"
+}
+
+cmd_nodes() {
+    if [[ -s "$AGS_HOME/jhsub.txt" ]]; then
+        cat "$AGS_HOME/jhsub.txt"
+    else
+        echo "尚未生成节点信息（先运行 ams apply）"
+    fi
+}
+
+cmd_sub() {
+    local token host scheme pub
+    token="$(awk -F= '$1=="SUB_TOKEN"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+    [[ -n "$token" ]] || die "未配置订阅 Token"
+    pub="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+    host="${pub:-${AMS_PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}}"
+    if [[ "$host" == *:* && "$host" != \[* ]]; then
+        host="[$host]"
+    fi
+    scheme="http"
+    echo "Clash:    $scheme://$host/sub/$token/clash.yaml"
+    echo "Sing-box: $scheme://$host/sub/$token/singbox.json"
+    echo "分享链接: $scheme://$host/sub/$token/links.txt"
+}
+
+cmd_uninstall() {
+    need_root
+    local purge=0
+    [[ "${1:-}" == "--purge" ]] && purge=1
+    systemctl disable --now ams-panel >/dev/null 2>&1 || true
+    if [[ -x "$ET_HOME/etctl" ]]; then
+        systemctl disable --now et etmgr >/dev/null 2>&1 || true
+        "$ET_HOME/etctl" stop >/dev/null 2>&1 || true
+        rm -f /usr/local/bin/etctl
+    fi
+    if [[ -f "$VENDOR" ]]; then
+        ( cd "$AGS_HOME" 2>/dev/null || cd /root; bash "$VENDOR" del ) || true
+    fi
+    rm -rf /etc/ams /var/log/ams
+    if (( purge )); then
+        rm -f /etc/systemd/system/ams-panel.service /etc/systemd/system/et.service /etc/systemd/system/etmgr.service
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        rm -rf "$PREFIX"
+    fi
+    if (( purge )); then
+        echo "已卸载节点、配置与 $PREFIX"
+    else
+        echo "已卸载节点与配置（$PREFIX 保留）"
+    fi
+}
+
+# ---------------------------------------------------------------- 组件卸载
+# 面板「组件」页调用；一律要求显式 --yes，避免误触
+require_yes() {
+    [[ "${1:-}" == "--yes" ]] || die "该操作会停止服务并删除数据，需追加 --yes 确认"
+}
+
+# 把 nodes.env 里的键置空（保留其余键与文件权限）
+conf_unset() {
+    [[ -f "$CONF" ]] || return 0
+    python3 - "$CONF" "$@" <<'PY'
+import os, re, sys
+path, keys = sys.argv[1], set(sys.argv[2:])
+tmp = path + ".tmp"
+with open(path, encoding="utf-8", errors="replace") as src, open(tmp, "w", encoding="utf-8") as dst:
+    for line in src:
+        m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=", line)
+        dst.write("%s=''\n" % m.group(1) if (m and m.group(1) in keys) else line)
+os.replace(tmp, path)
+os.chmod(path, 0o600)
+PY
+}
+
+cmd_nodes_remove() {
+    need_root
+    require_yes "${1:-}"
+    [[ -f "$VENDOR" ]] || die "找不到 argosbx：$VENDOR"
+    local u
+    for u in xr sb argo; do cmd_service stop "$u" >/dev/null 2>&1 || true; done
+    # argosbx del：停内核、disable 单元、清 crontab/bashrc 与 $AGS_HOME
+    if ! ( cd "$AGS_HOME" 2>/dev/null || cd /root; bash "$VENDOR" del ); then
+        warn "argosbx del 返回非零，继续清理本地配置"
+    fi
+    rm -f "$CONF"
+    log "已卸载全部节点（Xray / Sing-box / Argo），面板保留"
+}
+
+cmd_argo_remove() {
+    need_root
+    require_yes "${1:-}"
+    cmd_service stop argo >/dev/null 2>&1 || true
+    if has_systemd; then
+        systemctl disable argo >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/argo.service
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    rm -f "$AGS_HOME/cloudflared" "$AGS_HOME/sbargotoken.log" \
+          "$AGS_HOME/argoport.log" "$AGS_HOME/argo.log" "$AGS_HOME/cftupr.log"
+    conf_unset AMS_ARGO AMS_ARGO_DOMAIN AMS_ARGO_TOKEN
+    load_conf
+    local protocols="${AMS_PROTOCOLS:-}"
+    if [[ -n "$protocols" ]]; then
+        log "按现有节点重建配置以移除 Argo 隧道…"
+        cmd_apply --protocols "$protocols" --no-argo
+    else
+        log "未安装节点，仅清除 Argo 配置与二进制"
+    fi
+    log "Argo 隧道已卸载"
+}
+
+cmd_warp_remove() {
+    need_root
+    require_yes "${1:-}"
+    load_conf
+    local protocols="${AMS_PROTOCOLS:-}"
+    [[ -z "${AMS_WARP:-}" ]] && log "配置中未启用 WARP，仍将重建以确保出站干净"
+    conf_unset AMS_WARP
+    if [[ -n "$protocols" ]]; then
+        log "按现有节点重建配置以移除 WARP 出站…"
+        cmd_apply --protocols "$protocols" --no-warp
+    else
+        log "未安装节点，仅清除 WARP 配置"
+    fi
+    log "WARP 出站已卸载"
+}
+
+cmd_easytier_remove() {
+    need_root
+    require_yes "${1:-}"
+    has_systemd && systemctl disable --now et etmgr >/dev/null 2>&1 || true
+    [[ -x "$ET_HOME/etctl" ]] && "$ET_HOME/etctl" stop >/dev/null 2>&1 || true
+    pkill -f "$ET_HOME/bin/easytier[-]core" 2>/dev/null || true
+    pkill -f 'etmg[r]\.py' 2>/dev/null || true
+    rm -f /etc/systemd/system/et.service /etc/systemd/system/etmgr.service /usr/local/bin/etctl
+    has_systemd && systemctl daemon-reload >/dev/null 2>&1 || true
+    rm -rf "$ET_HOME/bin" "$ET_HOME/data" "$ET_HOME/logs" "$ET_HOME/etmgr.json"
+    rm -f "$ET_ENV_FILE"
+    log "已卸载 EasyTier 中继（脚本保留，可随时在面板重装）"
+}
+
+cmd_version() {
+    echo "ams $(cat "$PREFIX/VERSION" 2>/dev/null || echo unknown)"
+    echo "argosbx vendored: $(grep -m1 '当前版本' "$VENDOR" 2>/dev/null | sed 's/.*：//; s/"//g')"
+}
+
+cmd_easytier_install() {
+    need_root
+    local lib="$PREFIX/lib/easytier-install.sh"
+    [[ -f "$lib" ]] || die "缺少 $lib，请重新运行 install.sh"
+    local et_port="$1" etmgr_port="$2" et_rpc_port=""
+    if [[ -z "$et_port" ]]; then
+        et_port="$(awk -F= '$1=="ET_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
+    fi
+    if [[ -z "$etmgr_port" ]]; then
+        etmgr_port="$(awk -F= '$1=="ETMGR_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
+    fi
+    et_rpc_port="$(awk -F= '$1=="ET_RPC_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
+    et_port="${et_port:-30168}"
+    etmgr_port="${etmgr_port:-30291}"
+    et_rpc_port="${et_rpc_port:-15888}"
+    local panel_port public_ip et_source
+    et_source="${3:-$(source_default)}"
+    export ET_SOURCE="$et_source"
+    if [[ "$et_source" != "upstream" ]]; then
+        bins_stage "$et_source" et easytier
+    fi
+    panel_port="$(awk -F= '$1=="PANEL_PORT"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'" || true)"
+    panel_port="${panel_port:-18080}"
+    public_ip="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'" || true)"
+
+    # lib/easytier-install.sh 约定的调用上下文
+    PREFIX="$PREFIX" CONF_DIR="/etc/ams" ET_ENV="$ET_ENV_FILE" \
+    ET_PORT="$et_port" ETMGR_PORT="$etmgr_port" ET_RPC_PORT="$et_rpc_port" \
+    ET_VERSION="" PANEL_PORT="$panel_port" PUBLIC_IP="$public_ip" SRC="$PREFIX"
+    export PREFIX CONF_DIR ET_ENV ET_PORT ETMGR_PORT ET_RPC_PORT ET_VERSION PANEL_PORT PUBLIC_IP SRC
+    # shellcheck disable=SC1090
+    . "$lib"
+    install_easytier
+}
+
+usage() {
+    cat <<'EOF'
+用法：ams <命令> [参数]
+
+  apply     部署/重建节点
+            --source upstream|self|custom|offline|URL|目录  内核二进制来源（默认取源配置）
+            --protocols "vlpt,vxpt,hypt,arpt,vmpt"
+            --port vlpt=29401 --port hypt=29400
+            --uuid UUID --name 前缀
+            --argo vmpt [--argo-domain d --argo-token t]
+            --no-argo / --no-warp 显式关闭（覆盖已保存配置）
+            --warp sx
+            --dry-run 只打印将执行的命令，不落盘
+  status    节点与服务状态
+  start|stop|restart [xr|sb|argo|panel|all]
+  logs [xr|sb|argo|panel] [行数]
+  nodes     输出分享链接
+  sub       输出订阅地址
+  bins list                 查看各内核二进制是否就位
+  bins stage [--source SRC] [--only agsbx|et]
+                            按指定源把内核放到位（离线/自建源用；已存在不覆盖）
+  easytier-install [--et-port N] [--etmgr-port N] [--source SRC]
+            安装/更新 EasyTier 中继（core + etmgr），供面板 EasyTier 页使用
+  nodes-remove --yes        卸载全部节点（Xray/Sing-box/Argo），保留面板
+  argo-remove --yes         卸载 Argo 隧道（删 cloudflared 并按现有节点重建）
+  warp-remove --yes         移除 WARP 出站（重建节点配置）
+  easytier-remove --yes     卸载 EasyTier 中继（保留管理脚本）
+  uninstall [--purge]
+  version
+EOF
+}
+
+main() {
+    local cmd="${1:-}"; shift || true
+    case "$cmd" in
+        apply)      cmd_apply "$@" ;;
+        status)     cmd_status ;;
+        start|stop|restart) cmd_service "$cmd" "${1:-all}" ;;
+        logs)       cmd_logs "${1:-xr}" "${2:-80}" ;;
+        nodes)      cmd_nodes ;;
+        sub)        cmd_sub ;;
+        easytier-install)
+            local et_port="" etmgr_port="" et_source=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --et-port) et_port="${2:-}"; shift 2 ;;
+                    --etmgr-port) etmgr_port="${2:-}"; shift 2 ;;
+                    --et-rpc-port) shift 2 ;;
+                    --source) et_source="${2:-}"; shift 2 ;;
+                    *) die "未知参数：$1" ;;
+                esac
+            done
+            cmd_easytier_install "$et_port" "$etmgr_port" "$et_source" ;;
+        bins)            cmd_bins "$@" ;;
+        nodes-remove)    cmd_nodes_remove "${1:-}" ;;
+        argo-remove)     cmd_argo_remove "${1:-}" ;;
+        warp-remove)     cmd_warp_remove "${1:-}" ;;
+        easytier-remove) cmd_easytier_remove "${1:-}" ;;
+        uninstall)  cmd_uninstall "${1:-}" ;;
+        version)    cmd_version ;;
+        ""|-h|--help|help) usage ;;
+        *)          die "未知命令：$cmd" ;;
+    esac
+}
+
+main "$@"

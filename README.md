@@ -1,0 +1,390 @@
+# ams-server-services · 小内存服务器管理面板
+
+面向 **128M 内存** 小 VPS / NAT 小鸡的节点服务器方案：原生 **Xray + Sing-box** 双内核，加一个**只做服务器管理**的轻量面板；节点、Argo、WARP、EasyTier 全部是**可插拔插件**，内核二进制来自**可选、可自建、可离线**的「内核源」。
+
+不装宝塔、不装 gost、不跑 watchdog、不用 Docker、不引入数据库——把内存留给内核。
+
+```text
+实测 RSS（Debian 12 精简容器）：面板 20MB + Xray 28MB + Sing-box 45MB
+128M 小鸡建议只开 2 个协议（vlpt + hypt ≈ 93MB）
+```
+
+当前版本 `1.5.0`。
+
+---
+
+## 目录
+
+- [一、设计原则](#一设计原则)
+- [二、快速开始](#二快速开始)
+- [三、内核源（可插拔）](#三内核源可插拔)
+- [四、插件体系](#四插件体系)
+- [五、管理面板](#五管理面板)
+- [六、协议与端口](#六协议与端口)
+- [七、测试](#七测试)
+- [八、常用命令](#八常用命令)
+- [九、路径与目录](#九路径与目录)
+- [十、内存怎么省的](#十内存怎么省的)
+- [十一、安全提醒](#十一安全提醒)
+- [十二、升级与卸载](#十二升级与卸载)
+- [十三、致谢与许可](#十三致谢与许可)
+
+---
+
+## 一、设计原则
+
+| 角色 | 承担什么 |
+|---|---|
+| **面板**（`panel/panel.py`） | 纯服务器管理员：概览、系统服务、插件管理、日志、设置。**不含任何业务逻辑** |
+| **插件**（`plugins/<id>/plugin.json`） | 节点内核、Argo 隧道、WARP 出站、EasyTier 中继……一切业务能力 |
+| **内核源**（`/etc/ams/sources.env`） | 内核二进制从哪来：官方上游 / 自建 / 自定义 / 离线 |
+| **CLI**（`bin/ams`） | 面板与安装器共用的唯一执行层，面板只按固定 argv 调用，不拼 shell |
+
+三条硬约束：
+
+1. **不依赖别人的东西**：内核可走自建源或离线目录，默认源只是「官方上游」这个选项。
+2. **内存优先**：面板单文件标准库实现；业务进程按需启停；不常驻插件进程。
+3. **不写死**：菜单、服务、日志、安装表单全部由插件清单声明，面板不认识具体插件。
+
+---
+
+## 二、快速开始
+
+```bash
+git clone https://github.com/zhangsen0/ams-server-services.git
+cd ams-server-services
+sudo bash install.sh
+```
+
+交互模式默认**只装管理面板**（直接回车 = 不装节点），端口、Argo、WARP、EasyTier 逐项询问。
+
+全自动（推荐，无交互 + 自动补依赖 + 端口被占自动让位 + 启动自检）：
+
+```bash
+bash install.sh --auto --panel-port 26220 --public-host us-lax01.example.com
+```
+
+其他常用形态：
+
+```bash
+bash install.sh --dry-run --yes                 # 只看摘要，不落盘
+bash install.sh --yes --deps-only               # 只补依赖
+bash install.sh --yes --all                     # 面板 + 5 个推荐节点
+bash install.sh --yes --protocols vlpt,hypt --ports 29401,29400
+bash install.sh --yes --reapply                 # 按 /etc/ams/nodes.env 重建节点
+bash install.sh --auto --source offline --source-offline /opt/ams/vendor/bin   # 全程不联网
+```
+
+要点：
+
+- **依赖全自动**：缺 `curl/python3/openssl/tar/gzip/coreutils/util-linux/procps` 等命令时按缺失项精确补包（apt / apk / dnf / yum），装完复验。
+- **`--public-host`**：只在打印地址/订阅时使用。NAT 或端口映射机器必填，否则会打印探测到的出口 IP（往往是错的）。
+- **重装幂等**：默认沿用原密码、会话密钥与订阅 Token，且**不重建节点、不改端口**；要重建显式 `--reapply`，要重置凭据显式 `--force`。
+- **凭据位置**：面板地址、账号、随机密码打印到终端并写入 `/root/ams-panel.txt`（600）。
+
+装完即可：
+
+```bash
+ams status        # 节点 + 服务 + 内存
+ams nodes         # 分享链接
+ams sub           # 订阅地址
+```
+
+---
+
+## 三、内核源（可插拔）
+
+面板与安装器**不写死**任何下载地址。四种源，可全局设默认，也可每个插件单独选：
+
+| 源 | 含义 | 联网 | 配置键 |
+|---|---|---|---|
+| `upstream` | 官方上游（argosbx / EasyTier 的 GitHub） | 是 | 无 |
+| `self` | 自建源（自己的 release / 镜像） | 是 | `AMS_SOURCE_SELF_BASE` |
+| `custom` | 自定义源（任意 HTTP 目录） | 是 | `AMS_SOURCE_CUSTOM_BASE` |
+| `offline` | 离线目录（只读本机，零联网） | 否 | `AMS_SOURCE_OFFLINE_DIR` |
+
+也可以直接传 `https://...` 或绝对目录。配置集中在 `/etc/ams/sources.env`（600），面板「设置 → 内核源」可在线修改（含 Token，只写不回显，填 `-` 清除）。
+
+```bash
+ams bins list                                     # 看每个内核二进制是否就位
+ams bins stage --source offline --require xray    # 只放真正需要的那个
+ams apply --protocols vlpt --source custom        # 指定源部署
+```
+
+- 清单单一真源：`lib/binaries.tsv`（`id / section / relpath / arch / mirror_name / sha256`）。
+- `sha256` 填了就**强制校验**；留空时读同目录 `xxx.sha256`；都没有则告警继续。
+- `apply` 按协议引擎只取需要的二进制（选 Argo 才要 cloudflared），缺文件直接失败，**不回退上游**。
+- 官方自建镜像：`https://github.com/zhangsen0/ams-server-services/releases/download/bins-v1`
+  （xray / sing-box / cloudflared / EasyTier 的 amd64 + arm64，附 `.sha256`）。
+
+> 本仓库及其 release 均为**公开**，`releases/download/...` 直接可下，**不需要 Token**。
+> 只有把仓库 fork 成私有、或自建私有 release 时才需要 `AMS_SOURCE_TOKEN`：此时 `github.com/.../releases/download/...`
+> 即使带 `Authorization` 也返回 404，`lib/gh_fetch.sh` 会自动改走 `releases/tags/<tag>`（取 asset id）+ `releases/assets/<id>`
+> （`Accept: application/octet-stream`）。失败即报错，不会偷偷回退上游。
+
+细节见 [docs/sources.md](docs/sources.md)。
+
+---
+
+## 四、插件体系
+
+插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
+
+现有插件：
+
+| 插件 | 说明 | 菜单页签 |
+|---|---|---|
+| `nodes` | 节点内核（Xray / Sing-box，15 种协议） | 节点 |
+| `argo` | Cloudflare Argo 隧道（含固定域名 + Token） | — |
+| `warp` | WARP 出站（s / s4 / s6） | — |
+| `easytier` | EasyTier 中继（core + 面板内管理页） | EasyTier |
+| `_template` | 新插件模板（下划线开头不加载） | — |
+
+清单关键字段：
+
+| 字段 | 作用 |
+|---|---|
+| `probe` | 判断插件是否已安装（文件 / 配置键 / 节点探测） |
+| `panel.tabs` | 注册顶栏页签 |
+| `install` | 安装向导：`kind`（`apply` / `easytier` / `cmd`）、`form` 表单、`sources` 允许的内核源、`preset` |
+| `actions` | `start` / `stop` / `restart` / `uninstall`（卸载需输入插件 ID 确认） |
+| `logs` | 面板可查看的日志路径 |
+| `services` | 声明该插件拥有的 systemd 服务（服务页与日志下拉据此生成） |
+
+- 面板只执行清单里的**固定 argv**，不拼 shell；日志路径 realpath 后必须落在 `/var/log/ams`、`/etc/ams`、`$PREFIX` 内。
+- 安装表单由面板统一渲染（`form` / `form_ref` / `preset`），插件作者不写前端。
+- 「插件市场」当前是**本地市场**：扫描 `$PREFIX/plugins/`，未安装的自动列在市场区。`PLUGIN_INDEX_URL` 作为远端索引扩展位保留。
+
+接口：`GET /api/plugins`、`POST /api/plugin`（install / start / stop / restart / uninstall）、`GET /api/plugin/logs?id=&i=&lines=`。
+
+完整规范（占位符、探测类型、表单类型、日志白名单）见 [docs/plugins.md](docs/plugins.md)。
+
+---
+
+## 五、管理面板
+
+默认 `http://<公网IP>:18080/`，账号 `admin`，密码见 `/root/ams-panel.txt`。支持亮色 / 暗色主题（默认亮色，选择存浏览器本地）。
+
+| 页签 | 内容 |
+|---|---|
+| 概览 | 内存 / 负载 / 磁盘 / 运行时间，服务与节点状态，快捷入口 |
+| 服务 | 只显示**已安装插件声明的服务**（未装插件不占位），PID + RSS + 启停重启 |
+| 插件 | 插件市场 + 安装向导（表单由清单生成，可看实时日志）+ 启停 / 卸载 / 日志 |
+| 节点 | 仅装 `nodes` 后出现：分享链接、Clash / Sing-box / Base64 订阅、一键复制 |
+| 日志 | 只列已安装插件的日志，可切内核与行数 |
+| EasyTier | 仅装 `easytier` 后出现：概览 / 对端 / 路由 / 流量 / 端口实测 / 连接 / 接入模板 / 自检 / 进程 / 参数 / 日志 |
+| 设置 | 改密码、**内核源（默认源 / 自建 / 自定义 / 离线 / Token）**、运行信息 |
+
+订阅直接由面板输出，不额外跑 httpd：
+
+```text
+/sub/<SUB_TOKEN>/clash.yaml | singbox.json | links.txt | base64.txt
+```
+
+安全基线：HMAC 会话 Cookie + CSRF（所有写操作）+ 登录限速 + CSP + 无 shell 拼接 + 全量 JSON 错误。
+
+只想本机访问：
+
+```bash
+bash install.sh --yes --panel-bind 127.0.0.1
+ssh -L 18080:127.0.0.1:18080 root@你的服务器
+```
+
+精简取舍：面板**不含**文件管理、Web 终端、数据库、计划任务——128M 机器上用 SSH/SFTP 更稳。
+
+详见 [docs/panel.md](docs/panel.md)。
+
+---
+
+## 六、协议与端口
+
+协议真源：`lib/protocols.tsv`（`key / label / engine / port_file / default_port / default / group`）。
+
+| key | 协议 | 默认端口 | 内核 | 默认装 |
+|---|---|---|---|---|
+| `vlpt` | Vless-tcp-reality-vision | 29401 | Xray | ✅ |
+| `vxpt` | Vless-xhttp-enc | 29402 | Xray | ✅ |
+| `hypt` | Hysteria2（UDP） | 29400 | Sing-box | ✅ |
+| `arpt` | Any-reality | 29403 | Sing-box | ✅ |
+| `vmpt` | Vmess-ws | 29404 | Auto | ✅ |
+| `xhpt` | Vless-xhttp-reality-enc | 29405 | Xray | |
+| `vwpt` | Vless-ws-enc | 29406 | Xray | |
+| `xupt` | Vless-xhttp-tls-UDP | 29407 | Xray | |
+| `xcpt` | Vless-xhttp-tls-TCP | 29408 | Xray | |
+| `tupt` | Tuic | 29409 | Sing-box | |
+| `anpt` | AnyTLS | 29410 | Sing-box | |
+| `sspt` | Shadowsocks-2022 | 29411 | Sing-box | |
+| `nopt` | Naiveproxy | 29413 | Sing-box | |
+| `snpt` | Snell-V6 | 29414 | Sing-box | |
+| `sopt` | Socks5 | 29412 | Auto | |
+
+```bash
+awk -F'\t' '$1!~/^#/{printf "%-6s %-34s %s\n",$1,$2,$5}' lib/protocols.tsv
+```
+
+| 组件 | 默认端口 | 改法 |
+|---|---|---|
+| 管理面板 | 18080 | `--panel-port` |
+| EasyTier 中继 | 30168（TCP+UDP） | `--et-port` |
+
+- 所有节点端口都要在服务商 / 防火墙放行；NAT 小鸡必须用商家映射的端口。
+- Hysteria2 走 **UDP**；其余默认 TCP。
+- Argo 隧道不需要放行入站端口，但会多一个 cloudflared 进程（15–25MB）。
+- EasyTier 管理页已并入面板，**不再单独监听端口**（`--etmgr-port` 仅为兼容保留）。
+
+详见 [docs/protocols.md](docs/protocols.md)、[docs/easytier.md](docs/easytier.md)。
+
+---
+
+## 七、测试
+
+改动安装器、`ams` 或面板后按这两层跑：
+
+```bash
+# 1) 语法层
+bash -n install.sh bin/ams lib/easytier-install.sh lib/gh_fetch.sh tools/*.sh
+python3 -c "import ast;ast.parse(open('panel/panel.py',encoding='utf-8').read())"
+
+# 2) 内核源机制（离线，17 条断言；--live 额外实测真实 release 下载）
+bash tools/test-sources.sh
+AMS_TEST_TOKEN=<github_token> bash tools/test-sources.sh --live
+
+# 3) 面板接口冒烟（临时端口 + 临时 HOME，任何 5xx 即失败）
+bash tools/smoke.sh
+```
+
+`tools/test-sources.sh` 覆盖：`--require` 只放所需、已存在不覆盖、sha256 不符拒绝、缺文件报错、清单 sha 优先、
+无 sha 告警继续、zip 解包、未配置源不回退上游、未知源报错、upstream 跳过、离线目录不存在。
+
+`tools/smoke.sh` 覆盖：`/api/status|settings|sources|services|plugins|nodes|logs|job|relay*|plugin/logs`，
+以及内核源读写、600 权限、Token 写入/清除、非法默认源 / 非法协议 / 引号注入必须 400。
+
+---
+
+## 八、常用命令
+
+```bash
+# 节点
+ams apply --protocols vlpt,hypt --port vlpt=29401 --port hypt=29400 --name hk
+ams apply --dry-run ...            # 只打印将执行的 argosbx 命令
+ams nodes / ams sub                # 分享链接 / 订阅地址
+ams status                         # 节点 + 服务 + 内存
+
+# 服务
+ams start|stop|restart xr          # xr / sb / argo / panel / all
+ams logs xr 100
+
+# 内核源
+ams bins list
+ams bins stage --source custom --require xray,cloudflared
+
+# EasyTier
+ams easytier-install --et-port 30168 --source custom
+ams easytier-remove --yes
+
+# 插件卸载
+ams nodes-remove --yes
+ams argo-remove --yes
+ams warp-remove --yes
+
+# 整体
+ams version
+ams uninstall                      # 删节点/EasyTier/单元/配置，保留 /opt/ams
+ams uninstall --purge              # 再删 /opt/ams
+```
+
+---
+
+## 九、路径与目录
+
+```text
+/opt/ams/                    程序：bin/ams、panel/panel.py、lib/*、plugins/*、vendor/argosbx、extras/easytier
+/opt/ams/lib/binaries.tsv    内核清单（含 sha256）
+/opt/ams/lib/gh_fetch.sh     私有 release 下载（公开 release 用普通下载）
+/etc/ams/panel.env           面板配置（600）
+/etc/ams/nodes.env           节点配置（600）
+/etc/ams/sources.env         内核源 + Token（600）
+/etc/ams/easytier.env        中继配置（600，装了才有）
+/root/agsbx/                 argosbx 运行目录（配置、内核、订阅产物）
+/root/ams-panel.txt          面板地址与密码（600）
+/var/log/ams/                面板、部署、内核日志
+```
+
+仓库结构：
+
+```text
+install.sh                  安装器（交互 / 非交互 / --auto / 内核源参数）
+bin/ams                     CLI：部署、状态、日志、订阅、内核源、卸载
+lib/protocols.tsv           协议单一真源
+lib/binaries.tsv            内核二进制清单（id/relpath/arch/镜像名/sha256）
+lib/gh_fetch.sh             私有 GitHub release 下载（公开则走普通 curl）
+lib/easytier-install.sh     EasyTier 安装逻辑
+panel/panel.py              单文件管理面板（插件宿主 + 内核源设置）
+plugins/<id>/plugin.json    插件清单
+extras/easytier/            中继包装：etctl / run-core.sh / etmgr 数据层
+systemd/                    ams-panel.service、et.service
+vendor/argosbx/             原样集成的 argosbx（GPL-3.0）
+tools/test-sources.sh       内核源单元测试
+tools/smoke.sh              面板接口冒烟
+config/                     env 样例
+docs/                       protocols / panel / memory / easytier / plugins / sources
+```
+
+---
+
+## 十、内存怎么省的
+
+| 组件 | 常态 RSS | systemd 上限 |
+|---|---|---|
+| 管理面板 | 20MB | 48M |
+| Xray（1 个 reality 节点） | 28MB | 56M |
+| Sing-box（1 个 hy2 节点） | 45MB | 56M |
+| Cloudflared（可选） | 15–25MB | 40M |
+| EasyTier core（可选） | ~54MB | 96M |
+
+- 不装宝塔（原版面板 400MB+）、不装 gost、不跑 watchdog 轮询。
+- 用 systemd `Restart=always` 代替守护脚本；无 systemd 时回退 nohup。
+- Go 内核加 `GOMEMLIMIT`，GC 更积极。
+- 订阅由面板直接输出，省掉 busybox httpd。
+- 128M 实测建议：面板 + `vlpt` + `hypt` ≈ 93MB；5 个全开约 105–120MB，会触发 OOM。
+- EasyTier 中继与节点不建议同机：core 常驻约 54MB。
+
+详见 [docs/memory.md](docs/memory.md)。
+
+---
+
+## 十一、安全提醒
+
+- 面板密码是随机 16 位十六进制，不要改成弱口令；`/root/ams-panel.txt` 不要外发。
+- `sources.env` 里的 `AMS_SOURCE_TOKEN` 是 GitHub 凭据，权限 600，不要提交到仓库或贴聊天。
+- 节点分享链接等同于密码；订阅 Token（`SUB_TOKEN`）泄露就等于泄露全部节点。
+- 公网面板建议加防火墙白名单，或 `--panel-bind 127.0.0.1` 走 SSH 隧道。
+- 卸载插件必须输入插件 ID；面板不执行任何 shell 拼接的字符串。
+
+---
+
+## 十二、升级与卸载
+
+```bash
+# 更新程序（不动节点配置、不改端口、沿用凭据）
+git pull && sudo bash install.sh --yes
+
+# 只更新面板
+sudo install -m644 panel/panel.py /opt/ams/panel/panel.py
+sudo systemctl restart ams-panel
+```
+
+```bash
+ams uninstall            # 删除节点、EasyTier、systemd 单元、/etc/ams
+ams uninstall --purge    # 再删除 /opt/ams
+```
+
+---
+
+## 十三、致谢与许可
+
+- 节点安装逻辑来自 [yonggekkk/argosbx](https://github.com/yonggekkk/argosbx)（V26.11.20），原样放在 `vendor/argosbx/`，未修改。
+- argosbx 与本项目均以 **GPL-3.0** 发布，见 [LICENSE](LICENSE) 与 [vendor/argosbx/LICENSE](vendor/argosbx/LICENSE)。
+- 面板、CLI、安装器、插件规范、内核源机制为本仓库原创。
+
+> 本项目只做服务器部署与运维，不提供任何节点或翻墙服务；请遵守所在地法律法规。

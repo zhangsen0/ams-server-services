@@ -1,0 +1,25 @@
+[Unit]
+Description=EasyTier 中继管理页 etmgr（ams-relay）
+Documentation=https://github.com/zhangsen0/ams-server-services
+After=network-online.target et.service
+Wants=network-online.target
+Requires=et.service
+
+[Service]
+Type=simple
+Environment=ET_HOME=/opt/ams/easytier
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/root
+EnvironmentFile=-/etc/ams/easytier.env
+ExecStart=/usr/bin/env python3 -S /opt/ams/easytier/etmgr.py
+Restart=always
+RestartSec=3
+MemoryHigh=32M
+MemoryMax=48M
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,132 @@
+#!/bin/bash
+# etctl —— EasyTier 中继节点管理入口（无 systemd 环境同样可用）
+# 安装位置：/opt/ams/easytier/etctl，软链 /usr/local/bin/etctl
+# 用法：etctl [status|start|stop|restart|logs|args] [core|mgr|all]
+# 默认只管中继 core；etmgr 管理服务已由 ams 面板内置，不再单独监听端口
+set -uo pipefail
+
+ET="${ET_HOME:-/opt/ams/easytier}"
+if [[ -f /etc/ams/easytier.env ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    . /etc/ams/easytier.env
+    set +a
+fi
+ET_PORT="${ET_PORT:-30168}"
+MGR_PORT="${ETMGR_PORT:-30291}"
+RPC="${ET_RPC:-127.0.0.1:${ET_RPC_PORT:-15888}}"
+CLI=("$ET/bin/easytier-cli" -p "$RPC")
+
+hdr() { echo; echo "== $* =="; }
+have_sd() { command -v systemctl >/dev/null 2>&1 && systemctl cat et.service >/dev/null 2>&1; }
+
+svc_line() { # name marker
+    if pgrep -f "$2" >/dev/null 2>&1; then printf '  %-18s UP\n' "$1"; else printf '  %-18s DOWN\n' "$1"; fi
+}
+
+listening() { # tcp|udp port
+    local proto="$1" port="$2"
+    if [[ -r /proc/net/tcp ]]; then
+        python3 - "$proto" "$port" <<'PY'
+import sys
+proto, port = sys.argv[1], int(sys.argv[2])
+files = ["/proc/net/tcp", "/proc/net/tcp6"] if proto == "tcp" else ["/proc/net/udp", "/proc/net/udp6"]
+for path in files:
+    try:
+        with open(path) as f:
+            next(f, None)
+            for line in f:
+                c = line.split()
+                if len(c) > 3 and int(c[1].split(":")[1], 16) == port:
+                    st = c[3]
+                    if (proto == "tcp" and st == "0A") or (proto == "udp" and st == "07"):
+                        sys.exit(0)
+    except (OSError, ValueError):
+        pass
+sys.exit(1)
+PY
+    else
+        return 1
+    fi
+}
+
+cmd_status() {
+    hdr "进程"
+    svc_line "中继 core" "$ET/bin/easytier[-]core"
+    svc_line "etmgr（可选）" 'etmg[r]\.py'
+    svc_line "ams 管理面板" '/panel/panel\.py'
+    hdr "端口"
+    for p in "$ET_PORT" "${AMS_PANEL_PORT:-18080}"; do
+        listening tcp "$p" && echo "  tcp/$p  LISTEN"
+        listening udp "$p" && echo "  udp/$p  LISTEN"
+    done
+    hdr "节点"
+    timeout 8 "${CLI[@]}" node 2>/dev/null | sed 's/|\s\+/| /g' || echo "  (cli 未就绪)"
+    hdr "管理入口"
+    echo "  面板内置 EasyTier 页（不自占端口）；etmgr 管理页默认不启动"
+}
+
+cmd_start() {
+    local what="${1:-core}"
+    if have_sd; then
+        systemctl start et && echo "已通过 systemd 启动中继 core"
+        if [[ "$what" == "all" || "$what" == "mgr" ]] && systemctl cat etmgr.service >/dev/null 2>&1; then
+            systemctl start etmgr && echo "已通过 systemd 启动 etmgr"
+        fi
+        return
+    fi
+    mkdir -p "$ET/data" "$ET/logs"
+    if [[ "$what" == "all" || "$what" == "mgr" ]]; then
+        pgrep -f 'etmg[r]\.py' >/dev/null || {
+            setsid nohup python3 "$ET/etmgr.py" >>"$ET/logs/etmgr.log" 2>&1 </dev/null &
+            sleep 1
+        }
+    fi
+    pgrep -f "$ET/bin/easytier[-]core" >/dev/null || {
+        setsid nohup "$ET/run-core.sh" >>"$ET/logs/core.log" 2>&1 </dev/null &
+        sleep 1
+    }
+    echo "已启动中继 core（nohup）"
+}
+
+cmd_stop() {
+    if have_sd; then
+        systemctl stop et >/dev/null 2>&1 || true
+        systemctl cat etmgr.service >/dev/null 2>&1 && systemctl stop etmgr >/dev/null 2>&1 || true
+        echo "已通过 systemd 停止 et / etmgr"
+        return
+    fi
+    pkill -f 'etmg[r]\.py' 2>/dev/null || true
+    pkill -f "$ET/bin/easytier[-]core" 2>/dev/null || true
+    sleep 1
+    echo "已停止中继 core + etmgr"
+}
+
+cmd_restart() { cmd_stop; sleep 1; cmd_start; }
+
+cmd_logs() {
+    local which="${1:-core}" n="${2:-80}" f
+    case "$which" in
+        core|et) f="$ET/logs/core.log" ;;
+        etmgr|mgr) f="$ET/logs/etmgr.log" ;;
+        *) echo "用法：etctl logs [core|etmgr] [行数]"; return 1 ;;
+    esac
+    if have_sd && systemctl cat "et.service" >/dev/null 2>&1; then
+        journalctl -u "$([[ $which == core || $which == et ]] && echo et || echo etmgr)" -n "$n" --no-pager -o cat 2>/dev/null && return
+    fi
+    [[ -f "$f" ]] && tail -n "$n" "$f" || echo "没有日志：$f"
+}
+
+cmd_args() {
+    if [[ -s "$ET/data/relay.args" ]]; then cat "$ET/data/relay.args"; else echo "尚未生成 relay.args（重启一次 etmgr 或保存参数）"; fi
+}
+
+case "${1:-status}" in
+    status) cmd_status ;;
+    start) shift; cmd_start "${1:-core}" ;;
+    stop) cmd_stop ;;
+    restart) cmd_restart ;;
+    logs) shift; cmd_logs "$@" ;;
+    args) cmd_args ;;
+    *) echo "用法：etctl [status|start|stop|restart|logs|args]"; exit 1 ;;
+esac

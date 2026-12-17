@@ -1,0 +1,17 @@
+# 内核二进制清单：单一真源
+# 列：id  section  relpath  arch  mirror_name  sha256
+#   section=agsbx  → 落到 $AGS_HOME/<relpath>
+#   section=et     → 落到 $ET_HOME/<relpath>
+#   mirror_name    → 自建源/自定义源/离线目录里的文件名（上游源不用这个字段）
+#   sha256         → 留空表示未固定（自建源建议填上，填了就强制校验）
+# 上游源（默认）由 argosbx / easytier 安装器自行决定文件名与版本，这里只覆盖镜像与离线场景。
+# 官方自建源：https://github.com/zhangsen0/ams-server-services/releases/download/bins-v1
+# 版本基准：xray/sing-box/cloudflared（2026-12-17 抓取）、EasyTier v2.6.4
+xray	agsbx	xray	amd64	xray-amd64	e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d
+xray	agsbx	xray	arm64	xray-arm64	c2d1e66a130556d32089adcf38202fcb6f9027e41fb456cc2cda9a5fabdc093a
+sing-box	agsbx	sing-box	amd64	sing-box-amd64	82b7f19e7e5b381d317d4396c1e5d7849ac123ba2719ca4feb9cf1a627befc0f
+sing-box	agsbx	sing-box	arm64	sing-box-arm64	6c197cce43fd8c7aeeb409576d5a507a1a943b17ef586abac07ba321237e4dec
+cloudflared	agsbx	cloudflared	amd64	cloudflared-linux-amd64	0b11d07d65a43a66da5f9a883a8defe8aa5da0d69b4cfcf461601cd32cbf7657
+cloudflared	agsbx	cloudflared	arm64	cloudflared-linux-arm64	b577984c074b37547753266775915340caf31b43893d26f62093bec172b89ae9
+easytier	et	bin/easytier-core	amd64	easytier-linux-x86_64.zip	61b659eaedba658fa66fe47d17e1426cdd77e5d02fa15fed447bb4357c09dfd6
+easytier	et	bin/easytier-core	arm64	easytier-linux-aarch64.zip	f533ec25a7ea714e09f645615012200278058525795cc3bb690ff011aec1a70f

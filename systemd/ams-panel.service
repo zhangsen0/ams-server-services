@@ -1,0 +1,26 @@
+[Unit]
+Description=AMS 轻量管理面板（小内存服务器）
+Documentation=https://github.com/zhangsen0/ams-server-services
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/ams/panel.env
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/root
+ExecStart=/usr/bin/env python3 -S /opt/ams/panel/panel.py
+Restart=always
+RestartSec=3
+MemoryHigh=32M
+MemoryMax=48M
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
