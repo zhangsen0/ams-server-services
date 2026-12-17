@@ -2654,11 +2654,20 @@ function renderForm(host, fields, values, opts){
 }
 
 function toast(msg,ms=2600){const t=$("#toast");t.textContent=msg;t.classList.add("on");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("on"),ms);}
+async function fetchR(path,opts){
+  // 网络层抖动（代理/高负载主机）会让 fetch 直接抛 TypeError；重试两次再放弃
+  let last;
+  for(let i=0;i<3;i++){
+    try{return await fetch(path,opts);}
+    catch(e){last=e;if(i<2)await new Promise(r=>setTimeout(r,600*(i+1)));}
+  }
+  throw last;
+}
 async function api(path,opts={}){
   opts.headers=Object.assign({},opts.headers||{});
   if(opts.method&&opts.method!=="GET") opts.headers["X-CSRF"]=CSRF;
   if(opts.body&&typeof opts.body!=="string"){opts.headers["Content-Type"]="application/json";opts.body=JSON.stringify(opts.body);}
-  const r=await fetch(path,opts);
+  const r=await fetchR(path,opts);
   if(r.status===401){location="/login";throw new Error("未登录");}
   const txt=await r.text();
   let data; try{data=JSON.parse(txt);}catch(e){data=txt;}
@@ -3000,8 +3009,16 @@ async function submitInstall(){
     else if(r.job_source==="relay")startInstallJobPoll("/api/relay/job");
     else{await loadPlugins();setTab("plugins");}
   }catch(e){
-    document.getElementById("installLog").textContent="失败："+e.message;
-    toast("失败："+e.message);
+    const msg=String(e&&e.message||e);
+    // 网络层失败（TypeError: Failed to fetch）不代表任务没开始：去查 job 真实状态
+    if(!/未登录|^HTTP \d+/.test(msg)){
+      document.getElementById("installLog").textContent="网络中断（"+msg+"），正在确认后台任务…";
+      toast("网络中断，正在确认后台任务状态");
+      startInstallJobPoll("/api/job");
+    }else{
+      document.getElementById("installLog").textContent="失败："+msg;
+      toast("失败："+msg);
+    }
   }finally{btn.disabled=false;}
 }
 document.getElementById("installBtn").onclick=submitInstall;
