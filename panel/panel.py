@@ -804,6 +804,26 @@ def _confirm_of(value):
     return ""
 
 
+# 内核源表单：单一真源。前端由 /api/sources 返回这份 schema 渲染，不写死字段。
+# show_if 支持级联：只显示当前选择需要的输入框。
+SOURCES_FORM = [
+    {"key": "default", "type": "select", "label": "默认源", "default": "upstream",
+     "options": [
+         {"value": "upstream", "label": "官方上游（GitHub）"},
+         {"value": "custom", "label": "自定义源（公开 HTTP 目录）"},
+         {"value": "offline", "label": "离线（本机目录）"},
+     ]},
+    {"key": "custom", "type": "text", "label": "自定义源地址",
+     "placeholder": "https://example.com/bins",
+     "hint": "公开仓库 / 任意 HTTP 目录，文件用 binaries.tsv 里的 mirror_name",
+     "show_if": {"key": "default", "in": ["custom"]}},
+    {"key": "offline", "type": "text", "label": "离线目录",
+     "placeholder": "/opt/ams/vendor/bin",
+     "hint": "只读本机，全程不联网",
+     "show_if": {"key": "default", "in": ["offline"]}},
+]
+
+
 def sources_state():
     """内核源清单：顺序固定，ready 表示该源当前是否可用（地址已配置/目录存在）。"""
     env = load_env(SOURCES_ENV)
@@ -812,21 +832,16 @@ def sources_state():
     items = [
         {"id": "upstream", "label": "官方上游", "kind": "upstream", "base": "",
          "ready": True, "detail": "argosbx / EasyTier 官方 GitHub"},
-        {"id": "self", "label": "自建源", "kind": "http",
-         "base": env.get("AMS_SOURCE_SELF_BASE", ""),
-         "ready": bool(env.get("AMS_SOURCE_SELF_BASE", "")),
-         "detail": "自己的 release / 镜像地址"},
         {"id": "custom", "label": "自定义源", "kind": "http",
          "base": env.get("AMS_SOURCE_CUSTOM_BASE", ""),
          "ready": bool(env.get("AMS_SOURCE_CUSTOM_BASE", "")),
-         "detail": "任意 HTTP 地址（需放同名文件）"},
+         "detail": "公开 HTTP 目录（需放同名文件）"},
         {"id": "offline", "label": "离线（本机）", "kind": "dir", "base": offline_dir,
          "ready": os.path.isdir(offline_dir), "detail": "只读本机目录，全程不联网"},
     ]
     if default not in {x["id"] for x in items}:
         default = "upstream"
-    return {"default": default, "items": items,
-            "token": bool(env.get("AMS_SOURCE_TOKEN", ""))}
+    return {"default": default, "items": items, "form": SOURCES_FORM}
 
 
 def _check_source(src):
@@ -841,21 +856,22 @@ def _check_source(src):
 
 _SOURCE_KEYS = {
     "default": "AMS_SOURCE_DEFAULT",
-    "self": "AMS_SOURCE_SELF_BASE",
     "custom": "AMS_SOURCE_CUSTOM_BASE",
     "offline": "AMS_SOURCE_OFFLINE_DIR",
-    "token": "AMS_SOURCE_TOKEN",
 }
 
 
 def sources_save(payload):
     """写 /etc/ams/sources.env（600）。
 
-    约定：token 字段缺省/空字符串 = 保持原值，"-" = 清除；
-    其余字段空字符串 = 清空该键（upstream 不需要地址）。
+    字段空字符串 = 清空该键（upstream 不需要地址）。
+    只支持公开仓库：没有 token，任何私有 release 都必须先转存为公开地址。
     """
     if not isinstance(payload, dict):
         raise ValueError("请求体格式错误")
+    unknown = [k for k in payload if k not in _SOURCE_KEYS]
+    if unknown:
+        raise ValueError("未知字段：%s" % ",".join(sorted(unknown)))
     clean = {}
     for k, env_key in _SOURCE_KEYS.items():
         if k not in payload:
@@ -863,14 +879,12 @@ def sources_save(payload):
         val = str(payload.get(k) or "").strip()
         if any(ch in val for ch in "\n\r\0'\"`$\\"):
             raise ValueError("内核源参数含非法字符：%s" % k)
-        if k == "token" and val == "":
-            continue
-        if k in ("self", "custom") and val and not (
+        if k == "custom" and val and not (
                 val.startswith("http://") or val.startswith("https://")):
             raise ValueError("地址必须以 http:// 或 https:// 开头：%s" % k)
         if k == "offline" and val and not val.startswith("/"):
             raise ValueError("离线源必须是绝对路径：%s" % k)
-        if k == "default" and val and val not in {"upstream", "self", "custom", "offline"}:
+        if k == "default" and val and val not in {"upstream", "custom", "offline"}:
             # 允许直接写地址 / 目录作为默认源
             if not (val.startswith("http://") or val.startswith("https://") or val.startswith("/")):
                 raise ValueError("未知默认源：%s" % val)
@@ -884,9 +898,6 @@ def sources_save(payload):
     except OSError:
         lines = []
     for env_key, val in clean.items():
-        if env_key == "AMS_SOURCE_TOKEN" and val == "-":
-            lines = [ln for ln in lines if not ln.startswith(env_key + "=")]
-            continue
         entry = "%s='%s'\n" % (env_key, val)
         hit = False
         out = []
@@ -931,7 +942,7 @@ def _source_field(man):
     default = st["default"] if st["default"] in allowed else opts[0]["value"]
     return [{"key": "source", "type": "select", "label": "内核源", "default": default,
              "options": opts,
-             "hint": "默认官方上游；自建/自定义/离线源见 设置 → 内核源"}]
+             "hint": "默认官方上游；自定义/离线源见 设置 → 内核源（仅公开仓库）"}]
 
 
 def _form_of(man, mans):
@@ -2271,19 +2282,8 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   </div>
   <div class="card">
     <h3>内核源</h3>
-    <p class="small muted">安装插件时下载 xray / sing-box / cloudflared / EasyTier 的来源。上游=官方 GitHub；自建/自定义=自己的 release 或镜像目录。</p>
-    <div class="field"><label>默认源</label>
-      <select id="srcDefault">
-        <option value="upstream">官方上游</option>
-        <option value="self">自建源</option>
-        <option value="custom">自定义源</option>
-        <option value="offline">离线（本机目录）</option>
-      </select>
-    </div>
-    <div class="field"><label>自建源地址</label><input id="srcSelf" placeholder="https://github.com/&lt;你&gt;/&lt;repo&gt;/releases/download/bins-v1"></div>
-    <div class="field"><label>自定义源地址</label><input id="srcCustom" placeholder="https://example.com/bins"></div>
-    <div class="field"><label>离线目录</label><input id="srcOffline" placeholder="/opt/ams/vendor/bin"></div>
-    <div class="field"><label>私有源 Token <span class="small muted">（留空=不改，填 - 清除）</span></label><input id="srcToken" type="password" autocomplete="off" placeholder="ghp_..."></div>
+    <p class="small muted">安装插件时下载 xray / sing-box / cloudflared / EasyTier 的来源。<b>面板只支持公开仓库</b>：上游=官方 GitHub，自定义=自己的公开 release 或镜像目录，离线=本机目录。</p>
+    <div id="srcForm"></div>
     <button class="primary" id="saveSources">保存</button>
     <div class="small muted" id="srcHint"></div>
   </div>
@@ -2297,6 +2297,57 @@ const CSRF="__CSRF__";
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let lastStatus=null, jobTimer=null;
+
+// ---------------- 通用表单渲染：schema + show_if 级联（插件安装表单与设置页共用） ----------------
+function formVisible(f, vals){
+  const c=f.show_if;
+  if(!c)return true;
+  const v=vals[c.key]==null?"":String(vals[c.key]);
+  if(c.in)return c.in.map(String).indexOf(v)>=0;
+  if(c.not_in)return c.not_in.map(String).indexOf(v)<0;
+  if(c.equals!==undefined)return v===String(c.equals);
+  return true;
+}
+function renderForm(host, fields, values, opts){
+  opts=opts||{};
+  fields=fields||[];
+  const state=Object.assign({},values||{});
+  function html(f){
+    const key=esc(f.key), label=esc(f.label||f.key);
+    const hint=f.hint?` <span class="small muted">${esc(f.hint)}</span>`:"";
+    if(f.type==="protocols")
+      return `<div class="field" style="grid-column:1/-1"><label>${label}${hint}</label><div data-custom="${key}"></div></div>`;
+    if(f.type==="select"){
+      const cur=state[f.key]==null?(f.default==null?"":f.default):state[f.key];
+      const os=(f.options||[]).map(o=>`<option value="${esc(o.value)}"${String(o.value)===String(cur)?" selected":""}>${esc(o.label)}</option>`).join("");
+      return `<div class="field"><label>${label}${hint}</label><select data-f="${key}">${os}</select></div>`;
+    }
+    const type=f.type==="password"?"password":f.type==="number"?"number":"text";
+    const attrs=[`data-f="${key}"`,`type="${type}"`,`value="${esc(state[f.key]==null?(f.default==null?"":f.default):state[f.key])}"`];
+    if(f.type==="number"){attrs.push(`min="${f.min??1}"`,`max="${f.max??65535}"`);}
+    if(f.placeholder)attrs.push(`placeholder="${esc(f.placeholder)}"`);
+    if(f.readonly)attrs.push("readonly");
+    return `<div class="field"><label>${label}${hint}</label><input ${attrs.join(" ")}></div>`;
+  }
+  host.innerHTML=fields.map(html).join("");
+  fields.forEach((f,i)=>{
+    const row=host.children[i];
+    if(!row)return;
+    const el=row.querySelector(`[data-f="${f.key}"]`);
+    if(el){
+      const sync=()=>{state[f.key]=el.value;refresh();};
+      el.oninput=sync;el.onchange=sync;
+    }
+    const box=row.querySelector(`[data-custom="${f.key}"]`);
+    if(box&&opts.custom)opts.custom(f,box,state,()=>refresh());
+  });
+  function refresh(){
+    fields.forEach((f,i)=>{const row=host.children[i];if(row)row.style.display=formVisible(f,state)?"":"none";});
+    if(opts.onChange)opts.onChange(state);
+  }
+  refresh();
+  return {state:state, fields:fields, refresh:refresh, values:()=>Object.assign({},state)};
+}
 
 function toast(msg,ms=2600){const t=$("#toast");t.textContent=msg;t.classList.add("on");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("on"),ms);}
 async function api(path,opts={}){
@@ -2532,31 +2583,13 @@ $("#refreshNodes").onclick=loadNodes;
 
 // ---------------- 通用安装向导（插件 form schema 驱动）
 let INSTALL={pid:null, man:null, timer:null};
-function installField(f){
-  const key=esc(f.key);
-  const label=esc(f.label||f.key);
-  const help=f.help?`<span class="small muted">${esc(f.help)}</span>`:"";
-  if(f.type==="protocols"){
-    return `<div style="grid-column:1/-1"><label class="small muted">${label}</label><div class="protos" id="installProtos"></div></div>`;
-  }
-  if(f.type==="select"){
-    const opts=(f.options||[]).map(o=>`<option value="${esc(o.value)}"${String(o.value)===String(f.default||"")?" selected":""}>${esc(o.label)}</option>`).join("");
-    return `<div class="field"><label>${label}</label><select data-f="${key}">${opts}</select>${help}</div>`;
-  }
-  const type=f.type==="password"?"password":f.type==="number"?"number":"text";
-  const attrs=[`data-f="${key}"`,`type="${type}"`];
-  if(f.type==="number"){attrs.push(`min="${f.min??1}"`,`max="${f.max??65535}"`);}
-  if(f.placeholder)attrs.push(`placeholder="${esc(f.placeholder)}"`);
-  if(f.default!==undefined&&f.default!=="")attrs.push(`value="${esc(f.default)}"`);
-  return `<div class="field"><label>${label}</label><input ${attrs.join(" ")}>${help}</div>`;
-}
-function renderInstallProtos(preset){
-  const box=document.getElementById("installProtos");
-  if(!box)return;
-  if(!lastStatus){setTimeout(()=>renderInstallProtos(preset),300);return;}
-  const want=(preset&&preset.protocols)||[];
-  box.innerHTML=lastStatus.protocols.map(p=>{
-    const on=(want.length?want.includes(p.key):p.default)?"checked":"";
+function renderInstallProtos(host, state, refresh){
+  if(!host)return;
+  if(!lastStatus){setTimeout(()=>{if(document.body.contains(host))renderInstallProtos(host,state,refresh);},300);return;}
+  const want=(state&&state.protocols)||[];
+  host.className="protos";
+  host.innerHTML=lastStatus.protocols.map(p=>{
+    const on=(want.length?want.indexOf(p.key)>=0:p.default)?"checked":"";
     return `<label class="proto"><input type="checkbox" data-key="${esc(p.key)}" ${on}><span class="name">${esc(p.label)}<br><span class="muted small">${esc(p.key)} · ${esc(p.engine)}</span></span><input type="number" min="1" max="65535" data-port="${esc(p.key)}" value="${esc(p.port||p.default_port)}"></label>`;
   }).join("");
 }
@@ -2565,17 +2598,13 @@ function openInstall(pid){
   if(!p||!p.install)return;
   INSTALL.pid=pid;INSTALL.man=p;
   const form=p.install.form||[];
+  const preset=Object.assign({},p.install.preset||{});
   document.getElementById("installTitle").textContent="安装 · "+p.name;
   document.getElementById("installHint").textContent=p.install.hint||"表单由插件清单声明，面板统一渲染与校验。";
-  document.getElementById("installForm").innerHTML=form.map(installField).join("")||`<div class="small muted">该插件无需额外参数</div>`;
   document.getElementById("installLog").textContent="-";
-  const preset=p.install.preset||{};
-  form.forEach(f=>{
-    if(f.type==="protocols"||preset[f.key]===undefined)return;
-    const el=document.querySelector(`#installForm [data-f="${f.key}"]`);
-    if(el)el.value=preset[f.key];
+  INSTALL.ctl=renderForm(document.getElementById("installForm"), form, preset, {
+    custom:(f,host,state,refresh)=>renderInstallProtos(host,state,refresh)
   });
-  if(form.some(f=>f.type==="protocols"))renderInstallProtos(preset);
   setTab("install");
   document.querySelectorAll("nav a").forEach(a=>a.classList.remove("on"));
 }
@@ -2597,17 +2626,13 @@ function startInstallJobPoll(path){
 async function submitInstall(){
   const p=INSTALL.man;if(!p)return;
   const form=p.install.form||[];
-  const values={};
-  form.forEach(f=>{
-    if(f.type==="protocols")return;
-    const el=document.querySelector(`#installForm [data-f="${f.key}"]`);
-    if(el)values[f.key]=el.value;
-  });
-  if(form.some(f=>f.type==="protocols")){
+  const values=INSTALL.ctl?INSTALL.ctl.values():{};
+  const protoField=form.some(f=>f.type==="protocols");
+  if(protoField){
     const protocols=[],ports={};
-    document.querySelectorAll("#installProtos input[type=checkbox]").forEach(c=>{if(c.checked)protocols.push(c.dataset.key);});
+    document.querySelectorAll("#installForm [data-key]").forEach(c=>{if(c.checked)protocols.push(c.dataset.key);});
     if(!protocols.length){toast("至少选择一个协议");return;}
-    protocols.forEach(k=>{ports[k]=document.querySelector(`#installProtos input[data-port="${k}"]`).value;});
+    protocols.forEach(k=>{const el=document.querySelector(`#installForm input[data-port="${k}"]`);ports[k]=el?el.value:"";});
     values.protocols=protocols;values.ports=ports;
   }
   if(!confirm(`开始安装「${p.name}」？现有服务可能短暂中断。`))return;
@@ -2635,24 +2660,20 @@ async function loadSettings(){
     fillSources(d.sources||{});
   }catch(e){$("#settingsBox").textContent="读取失败："+e.message;}
 }
+let SRC_CTL=null;
 function fillSources(st){
   const items=st.items||[];
   const pick=id=>items.find(x=>x.id===id)||{};
-  const sel=$("#srcDefault");
-  sel.value=st.default||"upstream";
-  $("#srcSelf").value=pick("self").base||"";
-  $("#srcCustom").value=pick("custom").base||"";
-  $("#srcOffline").value=pick("offline").base||"";
-  $("#srcToken").value="";
-  $("#srcHint").textContent=st.token?"已保存私有源 Token（仅用于 github.com 域名下载）":"未配置私有源 Token（公开 release 不需要；仅私有 github release 需填）";
+  const vals={default:st.default||"upstream",custom:pick("custom").base||"",offline:pick("offline").base||""};
+  SRC_CTL=renderForm($("#srcForm"), st.form||[], vals, {onChange:v=>{
+    const it=items.find(x=>x.id===v.default)||{};
+    $("#srcHint").textContent = v.default==="upstream"
+      ? "官方上游：argosbx / EasyTier 的 GitHub release，无需配置。"
+      : (it.ready ? "当前源就绪：" + (it.detail||"") : "当前源尚未配置，安装插件前请先填地址/目录。");
+  }});
 }
 $("#saveSources").onclick=async()=>{
-  const body={default:$("#srcDefault").value,
-    self:$("#srcSelf").value.trim(),
-    custom:$("#srcCustom").value.trim(),
-    offline:$("#srcOffline").value.trim()};
-  const tok=$("#srcToken").value.trim();
-  if(tok) body.token=tok;
+  const body=SRC_CTL?SRC_CTL.values():{};
   try{
     const r=await api("/api/sources",{method:"POST",body});
     toast(r.message||"已保存");

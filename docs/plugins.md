@@ -107,7 +107,7 @@ plugins/
 
 ### 5.1 安装入口：声明表单，面板统一渲染
 
-> 内核来源（官方上游 / 自建 / 自定义 / 离线）见 `docs/sources.md`，插件只需在 `install.sources` 里声明允许的源。
+> 内核来源（官方上游 / 自定义 / 离线，**仅公开仓库**）见 `docs/sources.md`，插件只需在 `install.sources` 里声明允许的源。
 
 面板没有固定的「部署」页。未安装插件的卡片点「安装」会打开**通用安装向导**，
 表单完全由 `install.form` 描述，渲染、校验、提交都是同一套代码——这就是安装表单的复用。
@@ -143,6 +143,23 @@ plugins/
 | `select` | 下拉 | 值必须在 `options` 内 |
 | `checkbox` | 复选框 | 布尔 |
 | `protocols` | 协议勾选 + 端口 | 复用 `lib/protocols.tsv`，交给 `ams apply` 校验 |
+
+#### 级联显示（show_if）
+
+任何字段都可加 `show_if`，面板用**同一个** `renderForm()` 渲染（设置页的内核源表单也是这套），
+切换下拉时只显示相关字段：
+
+```json
+{"key": "argo", "type": "select", "label": "Argo 隧道", "default": "",
+ "options": [{"value": "", "label": "关闭"}, {"value": "vmpt", "label": "Vmess-ws"}]},
+{"key": "argo_domain", "type": "text", "label": "固定隧道域名",
+ "show_if": {"key": "argo", "not_in": [""]}},
+{"key": "argo_token", "type": "password", "label": "隧道 Token",
+ "show_if": {"key": "argo", "not_in": [""]}}
+```
+
+条件写法：`{"key": "<其它字段>", "in": [...]}` / `"not_in": [...]` / `"equals": "值"`。
+隐藏字段仍保留已填的值（不会被清空），后端按字段名校验。
 
 #### 后端如何执行
 

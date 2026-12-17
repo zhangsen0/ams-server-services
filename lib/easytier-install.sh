@@ -52,24 +52,10 @@ os.chmod(conf_path, 0o600)
 PY
 }
 
-# 带鉴权的下载（私有 release 需要 token；token 来自 /etc/ams/sources.env 的 AMS_SOURCE_TOKEN）
+# 普通下载（只支持公开仓库/目录，不带任何 token）
 et_curl() { # out url [max-time]
     local out="$1" url="$2" max="${3:-300}"
-    declare -F load_sources >/dev/null 2>&1 && load_sources || true
-    if declare -F gh_download >/dev/null 2>&1; then
-        local rc=0
-        gh_download "$url" "$out" || rc=$?
-        case "$rc" in
-            0) return 0 ;;
-            2) : ;;
-            *) return 1 ;;
-        esac
-    fi
-    if [[ -n "${AMS_SOURCE_TOKEN:-}" ]] && [[ "$url" == https://github.com/* || "$url" == https://api.github.com/* ]]; then
-        curl -fsSL --max-time "$max" -H "Authorization: Bearer ${AMS_SOURCE_TOKEN}" -o "$out" "$url"
-    else
-        curl -fsSL --max-time "$max" -o "$out" "$url"
-    fi
+    curl -fsSL --retry 2 --max-time "$max" -o "$out" "$url"
 }
 
 et_fetch_binaries() {
@@ -86,10 +72,9 @@ et_fetch_binaries() {
         *) die "EasyTier 无该架构预编译包：$(uname -m)；可用 --no-easytier，或自行放置二进制到 $ET_HOME/bin/" ;;
     esac
 
-    # 内核源：upstream（默认，GitHub 官方）| offline（本地目录）| http(s)（自建/自定义源）
+    # 内核源：upstream（默认，GitHub 官方）| offline（本地目录）| http(s)（自定义源）
     SRC="${ET_SOURCE:-upstream}"
     case "$SRC" in
-        self)    SRC="${AMS_SOURCE_SELF_BASE:-}" ;;
         custom)  SRC="${AMS_SOURCE_CUSTOM_BASE:-}" ;;
         offline) SRC="offline:${AMS_SOURCE_OFFLINE_DIR:-$PREFIX/vendor/bin}" ;;
     esac
@@ -146,7 +131,7 @@ et_fetch_binaries() {
         log "下载 $URL"
         if ! curl -fL --max-time 300 -o "$TMP/et.zip" "$URL"; then
             rm -rf "$TMP"
-            die "EasyTier 下载失败（国内网络可能需要代理）；可改用 --source offline 或 self/custom"
+            die "EasyTier 下载失败（国内网络可能需要代理）；可改用 --source offline 或 custom"
         fi
     fi
 

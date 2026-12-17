@@ -106,7 +106,6 @@
     ],
     "sources": [
       "upstream",
-      "self",
       "custom",
       "offline"
     ]

@@ -26,9 +26,7 @@ VERSION="$(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
 
 # shellcheck source=lib/easytier-install.sh
 . "$SRC/lib/easytier-install.sh"
-# 私有 GitHub release 下载支持（自建源常见形态）
-# shellcheck source=lib/gh_fetch.sh
-[[ -f "$SRC/lib/gh_fetch.sh" ]] && . "$SRC/lib/gh_fetch.sh"
+# 只支持公开仓库：内核源一律普通 HTTP 下载，不带任何 token
 
 G='\033[32m'; Y='\033[33m'; R='\033[31m'; N='\033[0m'
 log()  { printf "${G}[安装]${N} %s\n" "$*"; }
@@ -52,12 +50,10 @@ usage() {
   --public-host HOST    对外访问地址（NAT/端口映射机器填映射域名或公网 IP）
   --auto                全自动：等价 --yes，端口被占自动让位 + 启动自检
   --reapply             按 /etc/ams/nodes.env 的现有配置重建节点（默认重装不动节点）
-  --source SRC          内核源：upstream|self|custom|offline，或 http(s) URL、绝对目录
+  --source SRC          内核源：upstream|custom|offline，或 http(s) URL、绝对目录
   --offline             等价 --source offline（只用本机已放置的内核，不联网）
-  --source-self URL     设置自建源地址（写入 /etc/ams/sources.env）
-  --source-custom URL   设置自定义源地址
+  --source-custom URL   设置自定义源地址（公开 HTTP 目录）
   --source-offline DIR  设置离线内核目录
-  --source-token TOKEN  私有 release 下载令牌（可选；仅私有 github release 需要）
   --force               重装时重新生成密码与密钥（默认沿用已有凭据）
   --wait SECONDS        启动后等待面板就绪的秒数（默认 20，0=不等待）
   --deps-only           只安装依赖（curl/python3/openssl 等），不装面板与节点
@@ -306,10 +302,8 @@ YES=0
 REAPPLY=0
 DRY=0
 KERNEL_SOURCE=""
-SOURCE_SELF=""
 SOURCE_CUSTOM=""
 SOURCE_OFFLINE_DIR=""
-SOURCE_TOKEN=""
 NO_ARGO=0
 NO_WARP=0
 
@@ -333,10 +327,8 @@ while [[ $# -gt 0 ]]; do
         --reapply) REAPPLY=1; shift ;;
         --source) KERNEL_SOURCE="${2:-}"; shift 2 ;;
         --offline) KERNEL_SOURCE=offline; shift ;;
-        --source-self) SOURCE_SELF="${2:-}"; shift 2 ;;
         --source-custom) SOURCE_CUSTOM="${2:-}"; shift 2 ;;
         --source-offline) SOURCE_OFFLINE_DIR="${2:-}"; shift 2 ;;
-        --source-token) SOURCE_TOKEN="${2:-}"; shift 2 ;;
         --force) FORCE=1; shift ;;
         --wait) WAIT_SECS="${2:-}"; shift 2 ;;
         --deps-only) DEPS_ONLY=1; YES=1; INTERACTIVE=0; shift ;;
@@ -631,16 +623,14 @@ if (( DRY )); then
     exit 0
 fi
 
-if [[ -n "$SOURCE_SELF$SOURCE_CUSTOM$SOURCE_OFFLINE_DIR$SOURCE_TOKEN" || -n "$KERNEL_SOURCE" ]]; then
-    [[ -n "$SOURCE_SELF" ]] && sources_set AMS_SOURCE_SELF_BASE "$SOURCE_SELF"
+if [[ -n "$SOURCE_CUSTOM$SOURCE_OFFLINE_DIR" || -n "$KERNEL_SOURCE" ]]; then
     [[ -n "$SOURCE_CUSTOM" ]] && sources_set AMS_SOURCE_CUSTOM_BASE "$SOURCE_CUSTOM"
     [[ -n "$SOURCE_OFFLINE_DIR" ]] && sources_set AMS_SOURCE_OFFLINE_DIR "$SOURCE_OFFLINE_DIR"
-    [[ -n "$SOURCE_TOKEN" ]] && sources_set AMS_SOURCE_TOKEN "$SOURCE_TOKEN"
     [[ -n "$KERNEL_SOURCE" ]] && sources_set AMS_SOURCE_DEFAULT "$KERNEL_SOURCE"
     log "内核源已写入 /etc/ams/sources.env"
 fi
 
-# 自定义源默认指向官方自建镜像（公开 release，可直接下载）；用户可用 --source-custom 覆盖
+# 自定义源默认指向官方公开镜像（可直接下载）；用户可用 --source-custom 覆盖
 OFFICIAL_MIRROR="https://github.com/zhangsen0/ams-server-services/releases/download/bins-v1"
 if [[ -z "$SOURCE_CUSTOM" ]] && ! grep -q '^AMS_SOURCE_CUSTOM_BASE=' /etc/ams/sources.env 2>/dev/null; then
     sources_set AMS_SOURCE_CUSTOM_BASE "$OFFICIAL_MIRROR"
@@ -653,7 +643,6 @@ install -m 0755 "$SRC/bin/ams" "$PREFIX/bin/ams"
 install -m 0644 "$SRC/lib/protocols.tsv" "$PREFIX/lib/protocols.tsv"
 install -m 0644 "$SRC/lib/easytier-install.sh" "$PREFIX/lib/easytier-install.sh"
 install -m 0644 "$SRC/lib/binaries.tsv" "$PREFIX/lib/binaries.tsv"
-install -m 0644 "$SRC/lib/gh_fetch.sh" "$PREFIX/lib/gh_fetch.sh"
 install -m 0644 "$SRC/panel/panel.py" "$PREFIX/panel/panel.py"
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"
 install -m 0644 "$SRC/VERSION" "$PREFIX/VERSION"

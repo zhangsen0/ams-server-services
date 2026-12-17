@@ -1,6 +1,6 @@
 # ams-server-services · 小内存服务器管理面板
 
-面向 **128M 内存** 小 VPS / NAT 小鸡的节点服务器方案：原生 **Xray + Sing-box** 双内核，加一个**只做服务器管理**的轻量面板；节点、Argo、WARP、EasyTier 全部是**可插拔插件**，内核二进制来自**可选、可自建、可离线**的「内核源」。
+面向 **128M 内存** 小 VPS / NAT 小鸡的节点服务器方案：原生 **Xray + Sing-box** 双内核，加一个**只做服务器管理**的轻量面板；节点、Argo、WARP、EasyTier 全部是**可插拔插件**，内核二进制来自**可选、可自定义、可离线**的「内核源」（只支持公开仓库）。
 
 不装宝塔、不装 gost、不跑 watchdog、不用 Docker、不引入数据库——把内存留给内核。
 
@@ -9,7 +9,7 @@
 128M 小鸡建议只开 2 个协议（vlpt + hypt ≈ 93MB）
 ```
 
-当前版本 `1.5.0`。
+当前版本 `1.6.0`。
 
 ---
 
@@ -37,12 +37,12 @@
 |---|---|
 | **面板**（`panel/panel.py`） | 纯服务器管理员：概览、系统服务、插件管理、日志、设置。**不含任何业务逻辑** |
 | **插件**（`plugins/<id>/plugin.json`） | 节点内核、Argo 隧道、WARP 出站、EasyTier 中继……一切业务能力 |
-| **内核源**（`/etc/ams/sources.env`） | 内核二进制从哪来：官方上游 / 自建 / 自定义 / 离线 |
+| **内核源**（`/etc/ams/sources.env`） | 内核二进制从哪来：官方上游 / 自定义 / 离线 |
 | **CLI**（`bin/ams`） | 面板与安装器共用的唯一执行层，面板只按固定 argv 调用，不拼 shell |
 
 三条硬约束：
 
-1. **不依赖别人的东西**：内核可走自建源或离线目录，默认源只是「官方上游」这个选项。
+1. **不依赖别人的东西**：内核可走自己的公开镜像或离线目录，默认源只是「官方上游」这个选项。
 2. **内存优先**：面板单文件标准库实现；业务进程按需启停；不常驻插件进程。
 3. **不写死**：菜单、服务、日志、安装表单全部由插件清单声明，面板不认识具体插件。
 
@@ -94,16 +94,19 @@ ams sub           # 订阅地址
 
 ## 三、内核源（可插拔）
 
-面板与安装器**不写死**任何下载地址。四种源，可全局设默认，也可每个插件单独选：
+面板与安装器**不写死**任何下载地址。三种源，可全局设默认，也可每个插件单独选：
 
 | 源 | 含义 | 联网 | 配置键 |
 |---|---|---|---|
 | `upstream` | 官方上游（argosbx / EasyTier 的 GitHub） | 是 | 无 |
-| `self` | 自建源（自己的 release / 镜像） | 是 | `AMS_SOURCE_SELF_BASE` |
-| `custom` | 自定义源（任意 HTTP 目录） | 是 | `AMS_SOURCE_CUSTOM_BASE` |
+| `custom` | 自定义源（任意**公开** HTTP 目录） | 是 | `AMS_SOURCE_CUSTOM_BASE` |
 | `offline` | 离线目录（只读本机，零联网） | 否 | `AMS_SOURCE_OFFLINE_DIR` |
 
-也可以直接传 `https://...` 或绝对目录。配置集中在 `/etc/ams/sources.env`（600），面板「设置 → 内核源」可在线修改（含 Token，只写不回显，填 `-` 清除）。
+也可以直接传 `https://...` 或绝对目录。配置集中在 `/etc/ams/sources.env`（600），面板「设置 → 内核源」可在线修改。
+**面板只支持公开仓库**：不带任何鉴权，私有 release 请先转存成公开地址。
+
+内核源表单是 schema 驱动的（`SOURCES_FORM` → `GET /api/sources` → 前端 `renderForm()`），
+和插件安装向导共用同一个渲染器；下拉切换时用 `show_if` 级联，只显示当前源需要的输入框。
 
 ```bash
 ams bins list                                     # 看每个内核二进制是否就位
@@ -114,13 +117,11 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 - 清单单一真源：`lib/binaries.tsv`（`id / section / relpath / arch / mirror_name / sha256`）。
 - `sha256` 填了就**强制校验**；留空时读同目录 `xxx.sha256`；都没有则告警继续。
 - `apply` 按协议引擎只取需要的二进制（选 Argo 才要 cloudflared），缺文件直接失败，**不回退上游**。
-- 官方自建镜像：`https://github.com/zhangsen0/ams-server-services/releases/download/bins-v1`
+- 官方公开镜像：`https://github.com/zhangsen0/ams-server-services/releases/download/bins-v1`
   （xray / sing-box / cloudflared / EasyTier 的 amd64 + arm64，附 `.sha256`）。
 
 > 本仓库及其 release 均为**公开**，`releases/download/...` 直接可下，**不需要 Token**。
-> 只有把仓库 fork 成私有、或自建私有 release 时才需要 `AMS_SOURCE_TOKEN`：此时 `github.com/.../releases/download/...`
-> 即使带 `Authorization` 也返回 404，`lib/gh_fetch.sh` 会自动改走 `releases/tags/<tag>`（取 asset id）+ `releases/assets/<id>`
-> （`Accept: application/octet-stream`）。失败即报错，不会偷偷回退上游。
+> 面板与 `ams` 不实现鉴权下载：私有 release 一律先转存成公开地址（换镜像仓库或自定义目录）。
 
 细节见 [docs/sources.md](docs/sources.md)。
 
@@ -173,7 +174,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 | 节点 | 仅装 `nodes` 后出现：分享链接、Clash / Sing-box / Base64 订阅、一键复制 |
 | 日志 | 只列已安装插件的日志，可切内核与行数 |
 | EasyTier | 仅装 `easytier` 后出现：概览 / 对端 / 路由 / 流量 / 端口实测 / 连接 / 接入模板 / 自检 / 进程 / 参数 / 日志 |
-| 设置 | 改密码、**内核源（默认源 / 自建 / 自定义 / 离线 / Token）**、运行信息 |
+| 设置 | 改密码、**内核源（官方上游 / 自定义 / 离线，级联表单）**、运行信息 |
 
 订阅直接由面板输出，不额外跑 httpd：
 
@@ -242,19 +243,19 @@ awk -F'\t' '$1!~/^#/{printf "%-6s %-34s %s\n",$1,$2,$5}' lib/protocols.tsv
 
 ```bash
 # 1) 语法层
-bash -n install.sh bin/ams lib/easytier-install.sh lib/gh_fetch.sh tools/*.sh
+bash -n install.sh bin/ams lib/easytier-install.sh tools/*.sh
 python3 -c "import ast;ast.parse(open('panel/panel.py',encoding='utf-8').read())"
 
 # 2) 内核源机制（离线，17 条断言；--live 额外实测真实 release 下载）
 bash tools/test-sources.sh
-AMS_TEST_TOKEN=<github_token> bash tools/test-sources.sh --live
+bash tools/test-sources.sh --live
 
 # 3) 面板接口冒烟（临时端口 + 临时 HOME，任何 5xx 即失败）
 bash tools/smoke.sh
 ```
 
 `tools/test-sources.sh` 覆盖：`--require` 只放所需、已存在不覆盖、sha256 不符拒绝、缺文件报错、清单 sha 优先、
-无 sha 告警继续、zip 解包、未配置源不回退上游、未知源报错、upstream 跳过、离线目录不存在。
+无 sha 告警继续、zip 解包、未配置源不回退上游、未知源（含已删除的 `self`）报错、upstream 跳过、离线目录不存在。
 
 `tools/smoke.sh` 覆盖：`/api/status|settings|sources|services|plugins|nodes|logs|job|relay*|plugin/logs`，
 以及内核源读写、600 权限、Token 写入/清除、非法默认源 / 非法协议 / 引号注入必须 400。
@@ -300,10 +301,9 @@ ams uninstall --purge              # 再删 /opt/ams
 ```text
 /opt/ams/                    程序：bin/ams、panel/panel.py、lib/*、plugins/*、vendor/argosbx、extras/easytier
 /opt/ams/lib/binaries.tsv    内核清单（含 sha256）
-/opt/ams/lib/gh_fetch.sh     私有 release 下载（公开 release 用普通下载）
 /etc/ams/panel.env           面板配置（600）
 /etc/ams/nodes.env           节点配置（600）
-/etc/ams/sources.env         内核源 + Token（600）
+/etc/ams/sources.env         内核源（600）
 /etc/ams/easytier.env        中继配置（600，装了才有）
 /root/agsbx/                 argosbx 运行目录（配置、内核、订阅产物）
 /root/ams-panel.txt          面板地址与密码（600）
@@ -317,7 +317,6 @@ install.sh                  安装器（交互 / 非交互 / --auto / 内核源�
 bin/ams                     CLI：部署、状态、日志、订阅、内核源、卸载
 lib/protocols.tsv           协议单一真源
 lib/binaries.tsv            内核二进制清单（id/relpath/arch/镜像名/sha256）
-lib/gh_fetch.sh             私有 GitHub release 下载（公开则走普通 curl）
 lib/easytier-install.sh     EasyTier 安装逻辑
 panel/panel.py              单文件管理面板（插件宿主 + 内核源设置）
 plugins/<id>/plugin.json    插件清单
@@ -356,7 +355,7 @@ docs/                       protocols / panel / memory / easytier / plugins / so
 ## 十一、安全提醒
 
 - 面板密码是随机 16 位十六进制，不要改成弱口令；`/root/ams-panel.txt` 不要外发。
-- `sources.env` 里的 `AMS_SOURCE_TOKEN` 是 GitHub 凭据，权限 600，不要提交到仓库或贴聊天。
+- `sources.env` 只放公开地址，权限 600；不要把任何私有仓库地址/凭据写进去（面板不支持鉴权下载）。
 - 节点分享链接等同于密码；订阅 Token（`SUB_TOKEN`）泄露就等于泄露全部节点。
 - 公网面板建议加防火墙白名单，或 `--panel-bind 127.0.0.1` 走 SSH 隧道。
 - 卸载插件必须输入插件 ID；面板不执行任何 shell 拼接的字符串。

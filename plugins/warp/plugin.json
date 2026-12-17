@@ -26,7 +26,6 @@
     "hint": "复用节点安装表单，默认选中 WARP 出站",
     "sources": [
       "upstream",
-      "self",
       "custom",
       "offline"
     ]

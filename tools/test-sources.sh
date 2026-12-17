@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 内核源单元测试（离线、无网络）：用假二进制验证「选源 → 下载/复制 → sha256 校验 → 落盘 → --require 过滤」
 # 用法：bash tools/test-sources.sh [--live]
-#   --live  额外跑一次真实私有 release 下载（需要 AMS_TEST_TOKEN 与网络）
+#   --live  额外跑一次真实公开 release 下载（需要网络，无需 token）
 set -uo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,7 +24,7 @@ esac
 P="$TMP/prefix"
 mkdir -p "$P/lib" "$P/bin" "$TMP/home" "$TMP/conf" "$TMP/offline" "$TMP/et"
 install -m 0755 "$SRC/bin/ams" "$P/bin/ams"
-install -m 0644 "$SRC/lib/protocols.tsv" "$SRC/lib/gh_fetch.sh" "$SRC/lib/easytier-install.sh" "$P/lib/"
+install -m 0644 "$SRC/lib/protocols.tsv" "$SRC/lib/easytier-install.sh" "$P/lib/"
 # 测试用清单：sha256 列留空，改用同目录 .sha256（避免假文件与真实哈希冲突）
 awk -F'\t' 'BEGIN{OFS="\t"} /^#/||NF<5{print;next}{$6="";print}' "$SRC/lib/binaries.tsv" > "$P/lib/binaries.tsv"
 
@@ -119,9 +119,11 @@ rm -f "$TMP/home/sing-box"
 out="$(ams bins stage --source custom --require sing-box 2>&1)"; rc=$?
 [[ $rc -ne 0 && "$out" == *"未配置地址"* ]] && ok "未配置的自定义源报错" || bad "未配置源未报错（rc=$rc）：$out"
 
-# ---- 9. 未知源名报错 ----
+# ---- 9. 未知源名报错（self 已删除）----
 out="$(ams bins stage --source nosuch --require xray 2>&1)"; rc=$?
 [[ $rc -ne 0 && "$out" == *"未知内核源"* ]] && ok "未知源名报错" || bad "未知源名未报错（rc=$rc）：$out"
+out="$(ams bins stage --source self --require xray 2>&1)"; rc=$?
+[[ $rc -ne 0 && "$out" == *"未知内核源"* ]] && ok "self 源已移除" || bad "self 源仍可用（rc=$rc）：$out"
 
 # ---- 10. upstream 源直接跳过（交给 argosbx）----
 out="$(ams bins stage --source upstream 2>&1)"; rc=$?
@@ -131,22 +133,16 @@ out="$(ams bins stage --source upstream 2>&1)"; rc=$?
 out="$(ams bins stage --source /nonexistent/dir --require xray 2>&1)"; rc=$?
 [[ $rc -ne 0 && "$out" == *"目录不存在"* ]] && ok "离线目录不存在报错" || bad "目录检查缺失（rc=$rc）：$out"
 
-# ---- 12. --live：真实私有 release ----
+# ---- 12. --live：真实公开 release（无需 token）----
 if [[ "${1:-}" == "--live" ]]; then
-    TOK="${AMS_TEST_TOKEN:-}"
-    if [[ -z "$TOK" ]]; then
-        echo "skip  --live（未设置 AMS_TEST_TOKEN）"
-    else
-        cat > "$TMP/conf/sources.env" <<EOF
+    cat > "$TMP/conf/sources.env" <<EOF
 AMS_SOURCE_DEFAULT='custom'
 AMS_SOURCE_CUSTOM_BASE='https://github.com/zhangsen0/ams-server-services/releases/download/bins-v1'
-AMS_SOURCE_TOKEN='$TOK'
 EOF
-        rm -rf "$TMP/home2"; mkdir -p "$TMP/home2"
-        out="$(AMS_PREFIX="$P" AMS_SOURCES_ENV="$TMP/conf/sources.env" AGS_HOME="$TMP/home2" ET_HOME="$TMP/et2" "$P/bin/ams" bins stage --source custom --require xray 2>&1)"; rc=$?
-        [[ $rc -eq 0 && -x "$TMP/home2/xray" ]] && ok "私有 release 下载+校验（$ARCH）" || bad "私有 release 失败（rc=$rc）：$out"
-        rm -rf "$TMP/et2"
-    fi
+    rm -rf "$TMP/home2"; mkdir -p "$TMP/home2"
+    out="$(AMS_PREFIX="$P" AMS_SOURCES_ENV="$TMP/conf/sources.env" AGS_HOME="$TMP/home2" ET_HOME="$TMP/et2" "$P/bin/ams" bins stage --source custom --require xray 2>&1)"; rc=$?
+    [[ $rc -eq 0 && -f "$TMP/home2/xray" ]] && ok "公开 release 下载+校验（$ARCH）" || bad "公开 release 失败（rc=$rc）：$out"
+    rm -rf "$TMP/et2"
 fi
 
 echo "-----"

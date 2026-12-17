@@ -21,9 +21,7 @@ warn() { echo "[ams] 注意：$*" >&2; }
 need_root() { [[ "$(id -u)" == "0" ]] || die "需要 root 权限"; }
 has_systemd() { command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; }
 
-# 私有 GitHub release 下载支持（自建源常见形态）
-[[ -f "$PREFIX/lib/gh_fetch.sh" ]] && . "$PREFIX/lib/gh_fetch.sh"
-
+# 只支持公开仓库：所有内核二进制走普通 HTTP 下载，不带 token
 table_keys() { awk -F'\t' 'NF>=7 && $1 !~ /^#/ {print $1}' "$TABLE"; }
 
 table_field() {
@@ -76,7 +74,6 @@ source_spec() {
     load_sources
     case "$1" in
         upstream)           echo "upstream" ;;
-        self)               echo "http ${AMS_SOURCE_SELF_BASE:-}" ;;
         custom)             echo "http ${AMS_SOURCE_CUSTOM_BASE:-}" ;;
         offline)            echo "dir ${AMS_SOURCE_OFFLINE_DIR:-$PREFIX/vendor/bin}" ;;
         http://*|https://*) echo "http $1" ;;
@@ -87,36 +84,19 @@ source_spec() {
 
 fetch_url() { # url out
     load_sources
-    local auth=0
-    # 私有 release：github.com/.../releases/download/... 带 token 也会 404，必须走 API asset 端点
-    if declare -F gh_download >/dev/null 2>&1; then
-        local rc=0
-        gh_download "$1" "$2" || rc=$?
-        case "$rc" in
-            0) return 0 ;;
-            2) : ;;                       # 不适用，走普通下载
-            *) return 1 ;;                # 适用但失败：不要静默回退
-        esac
-    fi
-    if [[ -n "${AMS_SOURCE_TOKEN:-}" ]] && [[ "$1" == https://github.com/* || "$1" == https://api.github.com/* ]]; then
-        auth=1
-    fi
-    if command -v curl >/dev/null 2>&1; then
-        if (( auth )); then
-            curl -fsSL --max-time 600 -H "Authorization: Bearer ${AMS_SOURCE_TOKEN}" \
-                 -H "Accept: application/octet-stream" -o "$2" "$1"
+    local tries=3 i=0
+    while (( i < tries )); do
+        i=$((i + 1))
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL --retry 2 --max-time 600 -o "$2" "$1" && return 0
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -T 600 -O "$2" "$1" && return 0
         else
-            curl -fsSL --max-time 600 -o "$2" "$1"
+            return 127
         fi
-    elif command -v wget >/dev/null 2>&1; then
-        if (( auth )); then
-            wget -q -T 600 --header="Authorization: Bearer ${AMS_SOURCE_TOKEN}" -O "$2" "$1"
-        else
-            wget -q -T 600 -O "$2" "$1"
-        fi
-    else
-        return 127
-    fi
+        sleep 1
+    done
+    return 1
 }
 
 sha_ok() { # file 期望值
@@ -132,11 +112,11 @@ bins_stage() {
     local source="$1" only="${2:-}" require="${3:-}" arch spec kind loc
     local id section rel arch_col name sha dest tmp core cli staged=0 skipped=0
     [[ -f "$BIN_TABLE" ]] || die "缺少内核清单：$BIN_TABLE（请重新运行 install.sh）"
-    spec="$(source_spec "$source")" || die "未知内核源：$source（可选 upstream / self / custom / offline，或 http(s):// 地址、绝对目录）"
+    spec="$(source_spec "$source")" || die "未知内核源：$source（可选 upstream / custom / offline，或 http(s):// 地址、绝对目录）"
     kind="${spec%% *}"; loc="${spec#* }"
     [[ "$kind" == "upstream" ]] && return 0
     if [[ "$kind" == "http" && -z "${loc// /}" ]]; then
-        die "内核源 $source 未配置地址（在 $SOURCES_ENV 设置 AMS_SOURCE_SELF_BASE / AMS_SOURCE_CUSTOM_BASE）"
+        die "内核源 $source 未配置地址（在 $SOURCES_ENV 设置 AMS_SOURCE_CUSTOM_BASE）"
     fi
     if [[ "$kind" == "dir" && ! -d "$loc" ]]; then
         die "离线内核目录不存在：$loc"
@@ -167,10 +147,7 @@ bins_stage() {
         else
             fetch_url "${loc%/}/$name" "$tmp" || {
                 rm -f "$tmp"
-                if [[ -z "${AMS_SOURCE_TOKEN:-}" && "$loc" == *github.com/* ]]; then
-                    die "从 $loc 下载 $name 失败（私有 release 需配置 AMS_SOURCE_TOKEN：安装时 --source-token，或面板 设置 → 内核源）"
-                fi
-                die "从 $loc 下载 $name 失败"
+                die "从 $loc 下载 $name 失败（只支持公开仓库/目录；私有 release 请先转存为公开地址）"
             }
             if [[ -z "$sha" ]]; then
                 if fetch_url "${loc%/}/$name.sha256" "$tmp.sha" 2>/dev/null; then
@@ -216,7 +193,6 @@ cmd_bins() {
             arch="$(host_arch)"
             echo "默认内核源：$(source_default)"
             echo "源配置：$SOURCES_ENV"
-            echo "  自建(self) ：${AMS_SOURCE_SELF_BASE:-<未配置>}"
             echo "  自定义(custom)：${AMS_SOURCE_CUSTOM_BASE:-<未配置>}"
             echo "  离线(offline)：${AMS_SOURCE_OFFLINE_DIR:-$PREFIX/vendor/bin}"
             echo "------------------------------------------------------------"
@@ -839,7 +815,7 @@ usage() {
 用法：ams <命令> [参数]
 
   apply     部署/重建节点
-            --source upstream|self|custom|offline|URL|目录  内核二进制来源（默认取源配置）
+            --source upstream|custom|offline|URL|目录  内核二进制来源（默认取源配置，仅公开仓库）
             --protocols "vlpt,vxpt,hypt,arpt,vmpt"
             --port vlpt=29401 --port hypt=29400
             --uuid UUID --name 前缀
@@ -854,7 +830,7 @@ usage() {
   sub       输出订阅地址
   bins list                 查看各内核二进制是否就位
   bins stage [--source SRC] [--only agsbx|et]
-                            按指定源把内核放到位（离线/自建源用；已存在不覆盖）
+                            按指定源把内核放到位（离线/自定义源用；已存在不覆盖）
   easytier-install [--et-port N] [--etmgr-port N] [--source SRC]
             安装/更新 EasyTier 中继（core + etmgr），供面板 EasyTier 页使用
   nodes-remove --yes        卸载全部节点（Xray/Sing-box/Argo），保留面板
