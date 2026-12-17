@@ -550,7 +550,7 @@ def read_conf():
 # 规范见 docs/plugins.md
 PLUGIN_DIR = os.path.join(PREFIX, "plugins")
 PLUGIN_INDEX_URL = cfg("PLUGIN_INDEX_URL", "")
-LOG_ALLOW = ("/var/log/ams", PREFIX, "/etc/ams")
+LOG_ALLOW = ("/var/log/ams", PREFIX, "/etc/ams", AGS_HOME, ET_HOME)
 _PLUGINS = {"at": 0, "data": None}
 _PLUGINS_LOCK = threading.Lock()
 
@@ -1686,6 +1686,32 @@ class Handler(BaseHTTPRequestHandler):
         res = run([AMS_BIN, "logs", name, str(int(lines))], timeout=10)
         text = ((res.stdout or "") + (res.stderr or "")).strip()
         return text or "暂无日志（服务可能未启动）"
+
+    def settings_payload(self):
+        data = {
+            "bind": BIND,
+            "port": PORT,
+            "user": PANEL_USER,
+            "home": AGS_HOME,
+            "conf": AMS_CONF,
+            "bin": AMS_BIN,
+            "dry_run": DRY_RUN,
+            "version": VERSION,
+            "systemd": HAS_SYSTEMD,
+        }
+        nodes_env = load_env(AMS_CONF)
+        data["argo"] = {
+            "protocol": nodes_env.get("AMS_ARGO", ""),
+            "domain": nodes_env.get("AMS_ARGO_DOMAIN", ""),
+            "has_token": bool(nodes_env.get("AMS_ARGO_TOKEN", "")),
+        }
+        if any(man["id"] == "easytier" for man in load_plugins().values()):
+            et_env = load_env(cfg("AMS_ET_ENV", "/etc/ams/easytier.env"))
+            data["easytier"] = {
+                "port": et_env.get("ET_PORT", "30168"),
+                "installed": os.path.isdir(os.path.join(ET_HOME, "bin")),
+            }
+        return data
 
     def service_action(self, name, action):
         svc = next((s for s in visible_services() if s["name"] == name), None)
