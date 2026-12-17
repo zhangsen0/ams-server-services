@@ -1,0 +1,438 @@
+{
+  "schema": 1,
+  "panel_min": "1.7.0",
+  "count": 20,
+  "plugins": [
+    {
+      "id": "argo",
+      "name": "Argo 隧道",
+      "version": "1.1.0",
+      "category": "network",
+      "description": "通过 Cloudflare Tunnel 免端口对外，支持固定域名与临时域名",
+      "capabilities": [
+        "免端口公网入口",
+        "固定域名隧道",
+        "临时域名回退"
+      ],
+      "requires": [
+        "nodes"
+      ],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/argo-1.1.0.tar.gz",
+      "sha256": "9f71733cce89f7ee7aecf5a23a44ca660241c2041ea90bccea63d2f57c708b1b",
+      "size": 734
+    },
+    {
+      "id": "backup",
+      "name": "配置备份",
+      "version": "1.0.0",
+      "category": "system",
+      "description": "定时打包 /etc/ams 与插件配置，按天数滚动保留，卸载/回滚前先有底",
+      "capabilities": [
+        "定时打包",
+        "滚动保留",
+        "零常驻"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/backup-1.0.0.tar.gz",
+      "sha256": "e96a74050faa02fa53c123e51c3b1c48c4f49eca32ff719f02c71101b6df2853",
+      "size": 1446
+    },
+    {
+      "id": "bbr",
+      "name": "内核网络调优",
+      "version": "1.0.0",
+      "category": "system",
+      "description": "开启 BBR 拥塞控制与 fq 队列，调整收发缓冲区，小带宽机器提速明显",
+      "capabilities": [
+        "BBR 拥塞控制",
+        "fq 队列",
+        "TCP 缓冲区调优",
+        "持久化 sysctl 配置"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/bbr-1.0.0.tar.gz",
+      "sha256": "b601c4888a3dc340a0d0b9f6b23c1894c7190ffe6f8cd0b1426f835dcc820310",
+      "size": 1699
+    },
+    {
+      "id": "cert",
+      "name": "TLS 证书",
+      "version": "1.0.0",
+      "category": "security",
+      "description": "生成并自动续期自签证书，供面板/内部服务做 HTTPS",
+      "capabilities": [
+        "自签证书生成",
+        "RSA/ECDSA",
+        "到期自动续期",
+        "零常驻"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/cert-1.0.0.tar.gz",
+      "sha256": "71176611d7681e857b28dfb34612c1c0e1df871d80fd7dc3866fa8db59d9bbe8",
+      "size": 1809
+    },
+    {
+      "id": "cf-tunnel",
+      "name": "Cloudflare 隧道组网",
+      "version": "1.0.0",
+      "category": "network",
+      "description": "cloudflared 隧道 + Zero Trust 私网路由：免端口暴露服务，并让 WARP 客户端接入本机私网",
+      "capabilities": [
+        "免端口公网入口",
+        "Zero Trust 私网路由",
+        "WARP 客户端组网",
+        "路由自动下发",
+        "官方 cloudflared 二进制"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/cf-tunnel-1.0.0.tar.gz",
+      "sha256": "0ef4425101ad52df1e954faf703be901e0afc71ef3deea1ac3d9fd2833799200",
+      "size": 3206
+    },
+    {
+      "id": "ddns",
+      "name": "Cloudflare DDNS",
+      "version": "1.0.0",
+      "category": "network",
+      "description": "定时把本机公网 IP 同步到 Cloudflare DNS 记录，适合家宽/动态 IP",
+      "capabilities": [
+        "A/AAAA 记录自动更新",
+        "5 分钟级定时",
+        "无需常驻进程"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/ddns-1.0.0.tar.gz",
+      "sha256": "a4964f6e65f7b911d0f7abc62298a55b001f04dadd29d6abc5a10a9135e96cab",
+      "size": 2198
+    },
+    {
+      "id": "easytier",
+      "name": "EasyTier 中继",
+      "version": "1.2.0",
+      "category": "network",
+      "description": "自建 P2P 组网中继，面板内置概览、对端、路由、模板与自检",
+      "capabilities": [
+        "虚拟组网",
+        "子网代理",
+        "中继与客户端一体"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/easytier-1.2.0.tar.gz",
+      "sha256": "5635ea7d129d2ffcc1cd7978cffe8a028bc47c9ed4dd273c643ceef4697f96e4",
+      "size": 874
+    },
+    {
+      "id": "fail2ban-lite",
+      "name": "SSH 防爆破",
+      "version": "1.0.0",
+      "category": "security",
+      "description": "按 auth 日志增量统计失败登录，超阈值自动 iptables 封禁并在到期后解封",
+      "capabilities": [
+        "失败登录统计",
+        "自动封禁/解封",
+        "零常驻（定时任务）"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/fail2ban-lite-1.0.0.tar.gz",
+      "sha256": "3ad821934699c299fe0ba20f8f8b8763487898a357f8b90be44b817bc77df615",
+      "size": 2873
+    },
+    {
+      "id": "healthcheck",
+      "name": "健康自检",
+      "version": "1.0.0",
+      "category": "monitor",
+      "description": "定时检查内存、磁盘与面板可达性，异常时推送 webhook，零常驻",
+      "capabilities": [
+        "内存/磁盘阈值",
+        "面板可达性检查",
+        "webhook 告警",
+        "零常驻"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/healthcheck-1.0.0.tar.gz",
+      "sha256": "8dd8164234e5a1d3e5a26649d3e88d7afa297c6c49246570626b5e734e8c674f",
+      "size": 2013
+    },
+    {
+      "id": "hosts",
+      "name": "hosts 解析",
+      "version": "1.0.0",
+      "category": "network",
+      "description": "维护 /etc/hosts 自定义段，做域名固定解析或屏蔽，带标记可干净回滚",
+      "capabilities": [
+        "自定义 hosts 段",
+        "可回滚",
+        "零常驻"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/hosts-1.0.0.tar.gz",
+      "sha256": "78c225df30845a4d34b0812e0a63bbb9aafa99868ca1e52387487f216b849e6b",
+      "size": 1382
+    },
+    {
+      "id": "logrotate",
+      "name": "日志轮转",
+      "version": "1.0.0",
+      "category": "system",
+      "description": "按天轮转 /var/log/ams 下的日志并压缩，避免小盘被日志写满",
+      "capabilities": [
+        "按天轮转",
+        "压缩归档",
+        "保留天数可调",
+        "零常驻"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/logrotate-1.0.0.tar.gz",
+      "sha256": "8685c0542876431db01db428a0dbc9fcbc68e4a8d6d03989cc8f81f3ccae076f",
+      "size": 1251
+    },
+    {
+      "id": "nodes",
+      "name": "节点内核",
+      "version": "1.2.0",
+      "category": "network",
+      "description": "Xray / Sing-box 节点，支持 VLESS、VMess、Hysteria2、TUIC 等协议",
+      "capabilities": [
+        "多协议节点内核",
+        "Xray / Sing-box 双内核",
+        "订阅与分享链接"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/nodes-1.2.0.tar.gz",
+      "sha256": "2fc7f0e45ae840f521804b211e538f845fdb441160c037b0227f5e10c88e8b3e",
+      "size": 1187
+    },
+    {
+      "id": "portfwd",
+      "name": "端口转发",
+      "version": "1.0.0",
+      "category": "network",
+      "description": "用内核 NAT 把本机端口转发到内网/隧道地址，零常驻进程",
+      "capabilities": [
+        "TCP/UDP 端口转发",
+        "内核 DNAT",
+        "无需额外二进制"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/portfwd-1.0.0.tar.gz",
+      "sha256": "f36e244de1c7ebd5f5731e31832fd5beca1770e9f360e5271568a65570993ab4",
+      "size": 1617
+    },
+    {
+      "id": "ssh-harden",
+      "name": "SSH 加固",
+      "version": "1.0.0",
+      "category": "security",
+      "description": "统一管理 SSH 端口、密码登录与 root 登录策略，改完先 sshd -t 校验再重载",
+      "capabilities": [
+        "SSH 端口调整",
+        "密码登录开关",
+        "root 登录策略",
+        "配置校验与自动回滚"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/ssh-harden-1.0.0.tar.gz",
+      "sha256": "de716c4fa9c32eacb6bc53db9386b2bb0c7a7f4e23489e9c3db0484951a00cab",
+      "size": 1717
+    },
+    {
+      "id": "sshtunnel",
+      "name": "反向 SSH 隧道",
+      "version": "1.0.0",
+      "category": "network",
+      "description": "用 ssh -R 把远端端口映射回本机服务，断线自动重连，适合无公网 IP 的机器",
+      "capabilities": [
+        "反向端口映射",
+        "断线自动重连",
+        "复用系统 ssh，无额外二进制"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/sshtunnel-1.0.0.tar.gz",
+      "sha256": "78a65eb31877e536e11f21144f74111a4ee2d6d2bfe5367bb22c9b3a56ab2d8c",
+      "size": 1849
+    },
+    {
+      "id": "swap",
+      "name": "交换文件",
+      "version": "1.0.0",
+      "category": "system",
+      "description": "创建并启用交换文件，缓解 128M 内存机器的 OOM 风险",
+      "capabilities": [
+        "交换文件创建",
+        "开机自动挂载",
+        "容量调整"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/swap-1.0.0.tar.gz",
+      "sha256": "81aeac9f5681aeaa258c7c4ed19e172c3908da5d39c7bbafe05b9392603773e4",
+      "size": 1541
+    },
+    {
+      "id": "sync",
+      "name": "目录同步",
+      "version": "1.0.0",
+      "category": "system",
+      "description": "用 rsync 定时把目录同步到另一路径或远端主机，适合做配置/站点备份",
+      "capabilities": [
+        "rsync 增量同步",
+        "可选删除目标多余文件",
+        "定时执行"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/sync-1.0.0.tar.gz",
+      "sha256": "d5c8eaf9521775a9df51a953004ea241e912828d8599634e4f7b1046a38b3b6a",
+      "size": 1548
+    },
+    {
+      "id": "timesync",
+      "name": "时间同步",
+      "version": "1.0.0",
+      "category": "system",
+      "description": "统一配置 NTP 服务器（chrony / systemd-timesyncd 自适应），修正漂移",
+      "capabilities": [
+        "NTP 服务器配置",
+        "chrony/timesyncd 自适应",
+        "缺组件自动安装"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/timesync-1.0.0.tar.gz",
+      "sha256": "45852eda6749614b74300116a7b1a19bd1a03dd6594a943fff65b50be10759f1",
+      "size": 1316
+    },
+    {
+      "id": "traffic",
+      "name": "流量统计",
+      "version": "1.0.0",
+      "category": "monitor",
+      "description": "按间隔采样 /proc/net/dev，统计累计收发流量，零常驻",
+      "capabilities": [
+        "收发流量累计",
+        "定时采样",
+        "零常驻"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/traffic-1.0.0.tar.gz",
+      "sha256": "a5b4b97b4a9e2b081652d53cb54793490f68d166acac65385af6e53e7dbc6027",
+      "size": 1452
+    },
+    {
+      "id": "warp",
+      "name": "WARP 出站",
+      "version": "1.1.0",
+      "category": "network",
+      "description": "Cloudflare WARP 出站，缓解落地 IP 风控",
+      "capabilities": [
+        "WARP 出站",
+        "降低落地风控",
+        "按协议启用"
+      ],
+      "requires": [
+        "nodes"
+      ],
+      "conflicts": [],
+      "arch": [
+        "any"
+      ],
+      "min_panel": "1.7.0",
+      "url": "plugins/warp-1.1.0.tar.gz",
+      "sha256": "a0c990706cc0f1af7bc9328432a3dd251030a1efb9fc166235b4f66b1e8578db",
+      "size": 592
+    }
+  ]
+}

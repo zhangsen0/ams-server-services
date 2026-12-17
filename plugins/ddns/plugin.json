@@ -1,0 +1,161 @@
+{
+  "id": "ddns",
+  "name": "Cloudflare DDNS",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "定时把本机公网 IP 同步到 Cloudflare DNS 记录，适合家宽/动态 IP",
+  "capabilities": [
+    "A/AAAA 记录自动更新",
+    "5 分钟级定时",
+    "无需常驻进程"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/ddns.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/ddns/run.sh",
+        "install",
+        "P_TOKEN={{token}}",
+        "P_ZONE={{zone}}",
+        "P_RECORD={{record}}",
+        "P_TYPE={{type}}",
+        "P_TTL={{ttl}}",
+        "P_EVERY={{every}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "token",
+        "label": "API Token",
+        "type": "password",
+        "required": true,
+        "hint": "权限：Zone.DNS:Edit"
+      },
+      {
+        "key": "zone",
+        "label": "Zone ID",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "record",
+        "label": "记录名",
+        "type": "text",
+        "required": true,
+        "placeholder": "home.example.com"
+      },
+      {
+        "key": "type",
+        "label": "记录类型",
+        "type": "select",
+        "default": "A",
+        "options": [
+          {
+            "value": "A",
+            "label": "A（IPv4）"
+          },
+          {
+            "value": "AAAA",
+            "label": "AAAA（IPv6）"
+          }
+        ]
+      },
+      {
+        "key": "ttl",
+        "label": "TTL（秒）",
+        "type": "number",
+        "default": 120,
+        "min": 60,
+        "max": 86400
+      },
+      {
+        "key": "every",
+        "label": "检查间隔（分钟）",
+        "type": "number",
+        "default": 5,
+        "min": 1,
+        "max": 60
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/ddns/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "ddns",
+      "label": "卸载 DDNS"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "token",
+        "label": "API Token",
+        "type": "password",
+        "hint": "留空不修改"
+      },
+      {
+        "key": "zone",
+        "label": "Zone ID",
+        "type": "text"
+      },
+      {
+        "key": "record",
+        "label": "记录名",
+        "type": "text"
+      },
+      {
+        "key": "type",
+        "label": "记录类型",
+        "type": "select",
+        "default": "A",
+        "options": [
+          {
+            "value": "A",
+            "label": "A（IPv4）"
+          },
+          {
+            "value": "AAAA",
+            "label": "AAAA（IPv6）"
+          }
+        ]
+      },
+      {
+        "key": "ttl",
+        "label": "TTL（秒）",
+        "type": "number",
+        "default": 120,
+        "min": 60,
+        "max": 86400
+      },
+      {
+        "key": "every",
+        "label": "检查间隔（分钟）",
+        "type": "number",
+        "default": 5,
+        "min": 1,
+        "max": 60
+      }
+    ],
+    "hint": "保存后重建定时任务并立即同步一次。",
+    "file": "{{confdir}}/plugins/ddns.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/ddns/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

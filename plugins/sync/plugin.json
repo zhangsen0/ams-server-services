@@ -1,0 +1,130 @@
+{
+  "id": "sync",
+  "name": "目录同步",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "用 rsync 定时把目录同步到另一路径或远端主机，适合做配置/站点备份",
+  "capabilities": [
+    "rsync 增量同步",
+    "可选删除目标多余文件",
+    "定时执行"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/sync.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/sync/run.sh",
+        "install",
+        "P_SRC={{src}}",
+        "P_DST={{dst}}",
+        "P_DELETE={{delete}}",
+        "P_EVERY={{every}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "src",
+        "label": "源目录",
+        "type": "text",
+        "required": true,
+        "placeholder": "/etc/ams/"
+      },
+      {
+        "key": "dst",
+        "label": "目标",
+        "type": "text",
+        "required": true,
+        "placeholder": "user@host:/backup/ams/"
+      },
+      {
+        "key": "delete",
+        "label": "删除目标多余文件",
+        "type": "select",
+        "default": "no",
+        "options": [
+          {
+            "value": "no",
+            "label": "不删除"
+          },
+          {
+            "value": "yes",
+            "label": "删除"
+          }
+        ]
+      },
+      {
+        "key": "every",
+        "label": "间隔（分钟）",
+        "type": "number",
+        "default": 10,
+        "min": 1,
+        "max": 1440
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/sync/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "sync",
+      "label": "卸载同步"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "src",
+        "label": "源目录",
+        "type": "text"
+      },
+      {
+        "key": "dst",
+        "label": "目标",
+        "type": "text"
+      },
+      {
+        "key": "delete",
+        "label": "删除目标多余文件",
+        "type": "select",
+        "default": "no",
+        "options": [
+          {
+            "value": "no",
+            "label": "不删除"
+          },
+          {
+            "value": "yes",
+            "label": "删除"
+          }
+        ]
+      },
+      {
+        "key": "every",
+        "label": "间隔（分钟）",
+        "type": "number",
+        "min": 1,
+        "max": 1440
+      }
+    ],
+    "hint": "远端同步需预先配好 SSH 免密。",
+    "file": "{{confdir}}/plugins/sync.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/sync/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

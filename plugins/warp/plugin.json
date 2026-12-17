@@ -43,5 +43,11 @@
       "label": "移除 WARP"
     }
   },
-  "logs": []
+  "logs": [],
+  "capabilities": [
+    "WARP 出站",
+    "降低落地风控",
+    "按协议启用"
+  ],
+  "conflicts": []
 }

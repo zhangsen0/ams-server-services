@@ -1,0 +1,71 @@
+{
+  "id": "logrotate",
+  "name": "日志轮转",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "按天轮转 /var/log/ams 下的日志并压缩，避免小盘被日志写满",
+  "capabilities": [
+    "按天轮转",
+    "压缩归档",
+    "保留天数可调",
+    "零常驻"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/logrotate.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/logrotate/run.sh",
+        "install",
+        "P_DAYS={{days}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "days",
+        "label": "保留天数",
+        "type": "number",
+        "default": 7,
+        "min": 1,
+        "max": 90
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/logrotate/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "logrotate",
+      "label": "卸载轮转"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "days",
+        "label": "保留天数",
+        "type": "number",
+        "min": 1,
+        "max": 90
+      }
+    ],
+    "file": "{{confdir}}/plugins/logrotate.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/logrotate/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

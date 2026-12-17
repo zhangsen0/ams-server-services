@@ -1,0 +1,147 @@
+{
+  "id": "bbr",
+  "name": "内核网络调优",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "开启 BBR 拥塞控制与 fq 队列，调整收发缓冲区，小带宽机器提速明显",
+  "capabilities": [
+    "BBR 拥塞控制",
+    "fq 队列",
+    "TCP 缓冲区调优",
+    "持久化 sysctl 配置"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/bbr.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/bbr/run.sh",
+        "install",
+        "P_CONG={{cong}}",
+        "P_QDISC={{qdisc}}",
+        "P_RMEM={{rmem}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "cong",
+        "label": "拥塞控制",
+        "type": "select",
+        "default": "bbr",
+        "options": [
+          {
+            "value": "bbr",
+            "label": "bbr"
+          },
+          {
+            "value": "cubic",
+            "label": "cubic"
+          }
+        ]
+      },
+      {
+        "key": "qdisc",
+        "label": "默认队列",
+        "type": "select",
+        "default": "fq",
+        "options": [
+          {
+            "value": "fq",
+            "label": "fq"
+          },
+          {
+            "value": "fq_codel",
+            "label": "fq_codel"
+          },
+          {
+            "value": "cake",
+            "label": "cake"
+          }
+        ]
+      },
+      {
+        "key": "rmem",
+        "label": "最大缓冲区（字节）",
+        "type": "number",
+        "default": 16777216,
+        "min": 65536,
+        "max": 268435456
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/bbr/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "bbr",
+      "label": "移除调优"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "cong",
+        "label": "拥塞控制",
+        "type": "select",
+        "default": "bbr",
+        "options": [
+          {
+            "value": "bbr",
+            "label": "bbr"
+          },
+          {
+            "value": "cubic",
+            "label": "cubic"
+          }
+        ]
+      },
+      {
+        "key": "qdisc",
+        "label": "默认队列",
+        "type": "select",
+        "default": "fq",
+        "options": [
+          {
+            "value": "fq",
+            "label": "fq"
+          },
+          {
+            "value": "fq_codel",
+            "label": "fq_codel"
+          },
+          {
+            "value": "cake",
+            "label": "cake"
+          }
+        ]
+      },
+      {
+        "key": "rmem",
+        "label": "最大缓冲区（字节）",
+        "type": "number",
+        "default": 16777216,
+        "min": 65536,
+        "max": 268435456
+      }
+    ],
+    "hint": "保存后立即 sysctl --system 生效。",
+    "file": "{{confdir}}/plugins/bbr.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/bbr/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

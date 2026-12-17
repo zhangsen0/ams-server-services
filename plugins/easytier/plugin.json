@@ -92,5 +92,11 @@
       "unit": "et",
       "match": "easytier/bin/easytier-core"
     }
-  ]
+  ],
+  "capabilities": [
+    "虚拟组网",
+    "子网代理",
+    "中继与客户端一体"
+  ],
+  "conflicts": []
 }

@@ -182,5 +182,11 @@
       "unit": "sb",
       "match": "/agsbx/sing-box"
     }
-  ]
+  ],
+  "capabilities": [
+    "多协议节点内核",
+    "Xray / Sing-box 双内核",
+    "订阅与分享链接"
+  ],
+  "conflicts": []
 }

@@ -1,111 +1,142 @@
 {
   "id": "example",
   "name": "示例插件",
-  "version": "0.2.0",
-  "category": "other",
-  "description": "复制本目录为 plugins/<id>/plugin.json 即可接入面板",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "插件清单模板：复制目录改名后按需删改（id 以 _ 开头的目录不会被加载）",
+  "capabilities": [
+    "能力一（安装前会在确认框里展示）",
+    "能力二"
+  ],
   "requires": [],
+  "conflicts": [],
   "probe": {
-    "kind": "generic",
-    "services": [],
     "files": [
-      "{{prefix}}/example/binary"
+      "{{confdir}}/plugins/example.env"
     ],
-    "config_keys": [
-      "AMS_EXAMPLE"
-    ],
-    "grep": [
-      {
-        "path": "{{ags_home}}/xr.json",
-        "pattern": "example"
-      }
-    ]
+    "services": [],
+    "config_keys": [],
+    "grep": []
   },
   "panel": {
-    "tabs": [
-      {
-        "id": "example",
-        "label": "示例"
-      }
-    ]
+    "tabs": []
   },
   "install": {
     "kind": "cmd",
+    "hint": "表单字段会以 P_<KEY>=<VALUE> 形式作为 argv 传给 run.sh，空值也不会丢位置",
     "form": [
       {
-        "key": "port",
-        "type": "number",
-        "label": "起始端口",
-        "default": 31000,
-        "min": 1,
-        "max": 65535
+        "key": "name",
+        "type": "text",
+        "label": "名称",
+        "required": true
       },
       {
         "key": "mode",
         "type": "select",
         "label": "模式",
-        "default": "a",
+        "default": "fast",
         "options": [
           {
-            "value": "a",
-            "label": "模式 A"
+            "value": "fast",
+            "label": "快速"
           },
           {
-            "value": "b",
-            "label": "模式 B"
+            "value": "safe",
+            "label": "安全"
           }
         ]
       }
     ],
     "cmd": [
       [
-        "{{prefix}}/example/install.sh",
-        "--port",
-        "{{port}}",
-        "--mode",
-        "{{mode}}"
+        "{{prefix}}/plugins/example/run.sh",
+        "install",
+        "P_NAME={{name}}",
+        "P_MODE={{mode}}"
       ]
+    ]
+  },
+  "settings": {
+    "file": "{{confdir}}/plugins/example.env",
+    "hint": "装好后可在插件卡片点「参数」修改，保存后按 reload 重载",
+    "form": [
+      {
+        "key": "name",
+        "type": "text",
+        "label": "名称"
+      },
+      {
+        "key": "mode",
+        "type": "select",
+        "label": "模式",
+        "default": "fast",
+        "options": [
+          {
+            "value": "fast",
+            "label": "快速"
+          },
+          {
+            "value": "safe",
+            "label": "安全"
+          }
+        ]
+      },
+      {
+        "key": "secret",
+        "type": "password",
+        "label": "密钥（留空不修改）"
+      }
     ],
-    "sources": [
-      "upstream",
-      "custom",
-      "offline"
+    "reload": [
+      [
+        "{{prefix}}/plugins/example/run.sh",
+        "apply"
+      ]
     ]
   },
   "actions": {
     "start": [
       [
-        "{{prefix}}/example/ctl",
+        "{{prefix}}/plugins/example/run.sh",
         "start"
       ]
     ],
     "stop": [
       [
-        "{{prefix}}/example/ctl",
+        "{{prefix}}/plugins/example/run.sh",
         "stop"
       ]
     ],
     "restart": [
       [
-        "{{prefix}}/example/ctl",
+        "{{prefix}}/plugins/example/run.sh",
         "restart"
       ]
     ],
     "uninstall": {
       "cmd": [
         [
-          "{{prefix}}/example/ctl",
-          "uninstall",
-          "--yes"
+          "{{prefix}}/plugins/example/run.sh",
+          "uninstall"
         ]
       ],
-      "confirm": "example"
+      "confirm": "example",
+      "label": "卸载示例"
     }
   },
   "logs": [
     {
-      "label": "example.log",
-      "path": "/var/log/ams/example.log"
+      "label": "运行日志",
+      "path": "{{logdir}}/example.log"
+    }
+  ],
+  "services": [
+    {
+      "name": "example",
+      "label": "示例服务",
+      "unit": "example",
+      "match": "example/run-daemon"
     }
   ]
 }

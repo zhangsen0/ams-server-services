@@ -131,15 +131,30 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-现有插件：
+内置 20 个插件（`plugins/_template` 是模板，不加载）：
 
-| 插件 | 说明 | 菜单页签 |
+| 插件 | 说明 | 常驻 |
 |---|---|---|
-| `nodes` | 节点内核（Xray / Sing-box，15 种协议） | 节点 |
-| `argo` | Cloudflare Argo 隧道（含固定域名 + Token） | — |
-| `warp` | WARP 出站（s / s4 / s6） | — |
-| `easytier` | EasyTier 中继（core + 面板内管理页） | EasyTier |
-| `_template` | 新插件模板（下划线开头不加载） | — |
+| `nodes` | 节点内核（Xray / Sing-box，15 种协议） | 按需 |
+| `argo` | Cloudflare Argo 隧道（固定域名 + Token） | 有 |
+| `warp` | WARP 出站（s / s4 / s6） | 无 |
+| `easytier` | EasyTier 中继 / 组网（面板内管理页） | 有 |
+| `cf-tunnel` | **Cloudflare 隧道组网**：cloudflared 隧道 + Zero Trust 私网路由，WARP 客户端接入内网 | 有 |
+| `bbr` | BBR + fq + 缓冲区调优 | 无 |
+| `swap` | 交换文件 | 无 |
+| `ddns` | Cloudflare DDNS（A/AAAA 自动更新） | 无 |
+| `backup` | 配置定时打包 + 滚动保留 | 无 |
+| `sync` | rsync 定时同步 | 无 |
+| `fail2ban-lite` | SSH 防爆破（失败统计 + iptables 封禁） | 无 |
+| `portfwd` | 内核 NAT 端口转发 | 无 |
+| `ssh-harden` | SSH 端口 / 密码 / root 策略加固 | 无 |
+| `sshtunnel` | 反向 SSH 隧道（无公网 IP 场景） | 有 |
+| `healthcheck` | 内存 / 磁盘 / 面板可达性自检 + webhook | 无 |
+| `traffic` | 收发流量累计 | 无 |
+| `cert` | 自签证书签发与续期 | 无 |
+| `logrotate` | 日志轮转 | 无 |
+| `timesync` | NTP 时间同步 | 无 |
+| `hosts` | /etc/hosts 自定义段 | 无 |
 
 清单关键字段：
 
@@ -148,15 +163,30 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 | `probe` | 判断插件是否已安装（文件 / 配置键 / 节点探测） |
 | `panel.tabs` | 注册顶栏页签 |
 | `install` | 安装向导：`kind`（`apply` / `easytier` / `cmd`）、`form` 表单、`sources` 允许的内核源、`preset` |
+| `settings` | 装后参数：`file` + `form` + `reload`，复用同一个表单渲染器 |
+| `requires` / `conflicts` | **安装前强校验**：缺依赖或冲突已装直接拒绝（按钮置灰 + 400） |
+| `capabilities` | 能力清单，安装确认框与卡片上直接展示 |
 | `actions` | `start` / `stop` / `restart` / `uninstall`（卸载需输入插件 ID 确认） |
 | `logs` | 面板可查看的日志路径 |
 | `services` | 声明该插件拥有的 systemd 服务（服务页与日志下拉据此生成） |
 
 - 面板只执行清单里的**固定 argv**，不拼 shell；日志路径 realpath 后必须落在 `/var/log/ams`、`/etc/ams`、`$PREFIX` 内。
 - 安装表单由面板统一渲染（`form` / `form_ref` / `preset`），插件作者不写前端。
-- 「插件市场」当前是**本地市场**：扫描 `$PREFIX/plugins/`，未安装的自动列在市场区。`PLUGIN_INDEX_URL` 作为远端索引扩展位保留。
+- 「插件市场」两层：本地目录即市场；`PLUGIN_INDEX_URLS` 可配多个在线索引，安装前校验 `sha256`、按 `arch` / `min_panel` 过滤，拒绝路径穿越与未校验包。
+- 在线索引由 `tools/gen-market.sh` 生成（`market/index.json` + `market/plugins/*.tar.gz`），可托管在任意静态地址。
 
-接口：`GET /api/plugins`、`POST /api/plugin`（install / start / stop / restart / uninstall）、`GET /api/plugin/logs?id=&i=&lines=`。
+接口：`GET /api/plugins`、`POST /api/plugin`、`GET /api/plugin/settings`、`POST /api/plugin/settings`、`GET /api/market`、`POST /api/market/install`、`GET /api/plugin/logs?id=&i=&lines=`。
+
+### Cloudflare 隧道组网（`cf-tunnel`）
+
+它不只是「把端口藏到隧道后面」，装了并配好就能**组网**：
+
+1. 安装时填隧道 Token（Zero Trust → Networks → Tunnels 复制），插件下载官方 `cloudflared` 并常驻隧道；
+2. 在「参数」里补账号 ID、API Token（权限 `Zero Trust: Tunnel Routes:Edit`）、隧道 ID 和私网网段（如 `192.168.1.0/24,10.0.0.0/8`）；
+3. 保存后插件调用 Cloudflare teamnet routes 接口**自动下发路由**；
+4. 任意设备用 WARP 客户端登录同一 Zero Trust 团队，即可直接访问这些私网地址——和 EasyTier 是两条互补的组网路径（一个走 Cloudflare 边缘，一个走 P2P）。
+
+公网域名映射（`domain` + `local`）在 Zero Trust 控制台指向本隧道即可，面板只负责隧道本身与路由下发。
 
 完整规范（占位符、探测类型、表单类型、日志白名单）见 [docs/plugins.md](docs/plugins.md)。
 

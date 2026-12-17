@@ -10,19 +10,24 @@ import base64
 import hashlib
 import html
 import hmac
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-PREFIX = os.path.dirname(APP_DIR)
+PREFIX = os.environ.get("AMS_PREFIX") or os.path.dirname(APP_DIR)
 ENV_FILE = os.environ.get("AMS_PANEL_ENV", "/etc/ams/panel.env")
 
 
@@ -552,8 +557,15 @@ def read_conf():
 # 规范见 docs/plugins.md
 PLUGIN_DIR = os.path.join(PREFIX, "plugins")
 PLUGIN_INDEX_URL = cfg("PLUGIN_INDEX_URL", "")
+DEFAULT_PLUGIN_INDEX = "https://raw.githubusercontent.com/zhangsen0/ams-server-services/main/market/index.json"
+PLUGIN_INDEX_URLS = [u for u in re.split(r"[,\s]+", cfg("PLUGIN_INDEX_URLS", PLUGIN_INDEX_URL).strip()) if u]
+if not PLUGIN_INDEX_URLS:
+    PLUGIN_INDEX_URLS = [DEFAULT_PLUGIN_INDEX]
+PLUGIN_ENV_DIR = cfg("AMS_PLUGIN_ENV_DIR", "/etc/ams/plugins")
+MARKET = {"at": 0.0, "items": None, "errors": []}
 SOURCES_ENV = cfg("AMS_SOURCES_ENV", "/etc/ams/sources.env")
-LOG_ALLOW = ("/var/log/ams", PREFIX, "/etc/ams", AGS_HOME, ET_HOME)
+LOG_DIR = os.environ.get("AMS_LOG_DIR", "/var/log/ams")
+LOG_ALLOW = (LOG_DIR, PREFIX, "/etc/ams", AGS_HOME, ET_HOME)
 _PLUGINS = {"at": 0, "data": None}
 _PLUGINS_LOCK = threading.Lock()
 
@@ -565,6 +577,8 @@ def _expand(tpl):
                .replace("{{ams}}", AMS_BIN)
                .replace("{{ags_home}}", AGS_HOME)
                .replace("{{et_home}}", ET_HOME)
+               .replace("{{confdir}}", os.path.dirname(AMS_CONF) or "/etc/ams")
+               .replace("{{logdir}}", LOG_DIR)
                .replace("{{conf}}", AMS_CONF))
 
 
@@ -597,6 +611,326 @@ def load_plugins(force=False):
         _PLUGINS["data"] = out
         _PLUGINS["at"] = now
         return out
+
+
+def _arch_names():
+    machine = (os.uname().machine or "").lower()
+    alias = {"x86_64": ["x86_64", "amd64"], "aarch64": ["aarch64", "arm64"]}
+    return alias.get(machine, [machine])
+
+
+def _ver_tuple(text):
+    out = []
+    for part in str(text or "").split("."):
+        hit = re.match(r"(\d+)", part.strip())
+        out.append(int(hit.group(1)) if hit else 0)
+    return tuple(out) or (0,)
+
+
+def _ver_ok(min_ver):
+    """面板版本是否满足插件要求（缺省视为满足）。"""
+    if not min_ver:
+        return True
+    return _ver_tuple(VERSION) >= _ver_tuple(min_ver)
+
+
+def _caps_of(man):
+    """capabilities 允许写成字符串或 {label,hint}，统一成 [{label,hint}]。"""
+    out = []
+    for raw in man.get("capabilities") or []:
+        if isinstance(raw, str) and raw.strip():
+            out.append({"label": raw.strip(), "hint": ""})
+        elif isinstance(raw, dict) and raw.get("label"):
+            out.append({"label": str(raw["label"]), "hint": str(raw.get("hint") or "")})
+    return out
+
+
+def _dep_state(man, mans):
+    missing, busy = [], []
+    for rid in man.get("requires") or []:
+        local = mans.get(str(rid))
+        if local is None or not _state_of(local)["installed"]:
+            missing.append(str(rid))
+    for cid in man.get("conflicts") or []:
+        local = mans.get(str(cid))
+        if local is not None and _state_of(local)["installed"]:
+            busy.append(str(cid))
+    return missing, busy
+
+
+def _dep_block(man, mans):
+    """返回阻塞原因（空串=可安装）。requires/conflicts 是强校验，不只是提示。"""
+    missing, busy = _dep_state(man, mans)
+    if missing:
+        names = [(mans[m].get("name") or m) if m in mans else m for m in missing]
+        return "需要先安装：%s" % "、".join(names)
+    if busy:
+        names = [(mans[c].get("name") or c) for c in busy]
+        return "与已安装插件冲突：%s" % "、".join(names)
+    return ""
+
+
+# ---- 插件参数（settings）：面板写 env 文件（600），插件脚本自己读，不经 shell
+def _psettings_spec(man):
+    spec = man.get("settings") or {}
+    return spec if isinstance(spec, dict) else {}
+
+
+def _psettings_form(man):
+    return [f for f in (_psettings_spec(man).get("form") or []) if isinstance(f, dict) and f.get("key")]
+
+
+def _psettings_env_key(field):
+    return str(field.get("env") or ("P_" + str(field.get("key") or "").upper()))
+
+
+def _psettings_path(man):
+    raw = str(_psettings_spec(man).get("file") or "").strip()
+    if raw:
+        return _expand(raw)
+    return os.path.join(PLUGIN_ENV_DIR, "%s.env" % man["id"])
+
+
+def _env_parse(text):
+    data = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw = line.split("=", 1)
+        key = key.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        try:
+            parts = shlex.split(raw)
+        except ValueError:
+            parts = [raw]
+        data[key] = parts[0] if parts else ""
+    return data
+
+
+def _env_quote(val):
+    text = str(val)
+    if text and re.match(r"^[A-Za-z0-9._~+/=:@%,-]+$", text):
+        return text
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _env_write(path, data):
+    lines = ["# 由 AMS 面板写入，权限 600"]
+    for key in sorted(data):
+        lines.append("%s=%s" % (key, _env_quote(data[key])))
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def plugin_settings_state(pid):
+    mans = load_plugins(force=True)
+    man = mans.get(pid)
+    if man is None:
+        raise ValueError("未知插件")
+    form = _psettings_form(man)
+    if not form:
+        raise ValueError("该插件没有声明可配置项")
+    values = _env_parse(read_text(_psettings_path(man), 64 * 1024))
+    out_form, out_vals = [], {}
+    for field in form:
+        item = dict(field)
+        key, env = str(field["key"]), _psettings_env_key(field)
+        if field.get("type") == "password":
+            item["placeholder"] = field.get("placeholder") or ("已保存，留空不修改" if values.get(env) else "")
+            out_vals[key] = ""
+        else:
+            out_vals[key] = values.get(env, field.get("default", ""))
+        out_form.append(item)
+    return {"id": pid, "name": man.get("name") or pid, "form": out_form,
+            "values": out_vals, "hint": _psettings_spec(man).get("hint") or "",
+            "file": _psettings_path(man), "reload": bool(_psettings_spec(man).get("reload"))}
+
+
+def plugin_settings_save(pid, values):
+    mans = load_plugins(force=True)
+    man = mans.get(pid)
+    if man is None:
+        raise ValueError("未知插件")
+    form = _psettings_form(man)
+    if not form:
+        raise ValueError("该插件没有声明可配置项")
+    if not _state_of(man)["installed"]:
+        raise ValueError("插件尚未安装，参数请走安装向导")
+    checked = _form_validate(form, values if isinstance(values, dict) else {})
+    path = _psettings_path(man)
+    data = _env_parse(read_text(path, 64 * 1024))
+    secrets = []
+    for field in form:
+        key = str(field["key"])
+        if key not in checked:
+            continue
+        val = str(checked[key])
+        if field.get("type") == "password":
+            if not val:
+                continue
+            secrets.append(val)
+        data[_psettings_env_key(field)] = val
+    _env_write(path, data)
+
+    out = ["配置已保存：%s" % path]
+    for cmd in _cmds_of(_psettings_spec(man).get("reload") or []):
+        argv = [_expand(str(tok)) for tok in cmd]
+        if not argv:
+            continue
+        out.append("$ " + mask_cmd(argv))
+        if DRY_RUN:
+            out.append("[dry-run] command not executed")
+            continue
+        res = run(argv, timeout=180)
+        text = ((res.stdout or "") + (res.stderr or "")).strip()
+        for sec in secrets:
+            text = text.replace(sec, "****")
+        if text:
+            out.append(text)
+        if res.returncode != 0:
+            out.append("[失败] 退出码 %d" % res.returncode)
+            load_plugins(force=True)
+            return {"ok": False, "output": "\n".join(out), **plugin_states()}
+    load_plugins(force=True)
+    return {"ok": True, "output": "\n".join(out), **plugin_states()}
+
+
+# ---- 插件市场：多索引源 + sha256 校验 + arch/min_panel 过滤
+def _http_get(url, limit=8 * 1024 * 1024, timeout=10):
+    if not str(url).startswith("https://") and not str(url).startswith("http://"):
+        raise ValueError("索引与插件包只允许 http(s) 地址")
+    req = urllib.request.Request(url, headers={"User-Agent": "AMS-panel/" + VERSION})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read(limit)
+
+
+def _abs_url(raw, base):
+    raw = str(raw or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("http://") or raw.startswith("https://"):
+        return raw
+    root = base.rsplit("/", 1)[0] + "/" if "/" in base else base
+    return root + raw.lstrip("./")
+
+
+def market_index(force=False):
+    now = time.time()
+    if not force and MARKET["items"] is not None and now - MARKET["at"] < 120:
+        return MARKET
+    items, errors = {}, []
+    for url in PLUGIN_INDEX_URLS:
+        try:
+            doc = json.loads(_http_get(url, limit=512 * 1024).decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s：%s" % (url, exc))
+            continue
+        rows = doc.get("plugins") if isinstance(doc, dict) else doc
+        for ent in rows or []:
+            if not isinstance(ent, dict) or not ent.get("id"):
+                continue
+            arch = [str(a).lower() for a in (ent.get("arch") or ["any"])]
+            if "any" not in arch and not set(arch) & set(_arch_names()):
+                continue
+            if not _ver_ok(ent.get("min_panel")):
+                continue
+            pid = str(ent["id"])
+            item = dict(ent)
+            item["source"] = "market"
+            item["index_url"] = url
+            item["url"] = _abs_url(ent.get("url") or "", url)
+            items.setdefault(pid, item)
+    MARKET.update({"at": now, "items": items, "errors": errors})
+    return MARKET
+
+
+def market_payload(force=False):
+    idx = market_index(force=force)
+    mans = load_plugins()
+    rows = []
+    for pid, ent in sorted((idx["items"] or {}).items()):
+        local = mans.get(pid)
+        rows.append({
+            "id": pid,
+            "name": ent.get("name") or pid,
+            "version": str(ent.get("version") or ""),
+            "category": ent.get("category") or "other",
+            "description": ent.get("description") or "",
+            "capabilities": [c["label"] for c in _caps_of(ent)],
+            "requires": ent.get("requires") or [],
+            "conflicts": ent.get("conflicts") or [],
+            "sha256": str(ent.get("sha256") or ""),
+            "url": ent.get("url") or "",
+            "local": bool(local),
+            "installed": bool(local and _state_of(local)["installed"]),
+            "local_version": str((local or {}).get("version") or ""),
+        })
+    return {"items": rows, "indexes": PLUGIN_INDEX_URLS,
+            "errors": idx["errors"], "arch": os.uname().machine}
+
+
+def market_install(pid):
+    idx = market_index(force=True)
+    ent = (idx["items"] or {}).get(pid)
+    if ent is None:
+        raise ValueError("市场索引里没有这个插件")
+    mans = load_plugins(force=True)
+    local = mans.get(pid)
+    if local is not None and _state_of(local)["installed"]:
+        raise ValueError("插件已安装，请先卸载")
+    url = str(ent.get("url") or "")
+    if not url.startswith(("https://", "http://")):
+        raise ValueError("插件包地址必须是 http(s)")
+    if url.startswith("http://") and str(ent.get("index_url") or "").startswith("https://"):
+        raise ValueError("https 索引下拒绝明文 http 插件包")
+    want = str(ent.get("sha256") or "").lower()
+    if not re.match(r"^[0-9a-f]{64}$", want):
+        raise ValueError("市场条目缺少合法 sha256，拒绝安装")
+    blob = _http_get(url, limit=16 * 1024 * 1024, timeout=30)
+    got = hashlib.sha256(blob).hexdigest()
+    if got != want:
+        raise ValueError("sha256 校验失败（期望 %s…，实际 %s…）" % (want[:12], got[:12]))
+    tmp = tempfile.mkdtemp(prefix="ams-plugin-")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                name = member.name
+                if name.startswith("/") or ".." in name.split("/"):
+                    raise ValueError("插件包路径不安全：%s" % name)
+                if not (member.isfile() or member.isdir()):
+                    raise ValueError("插件包只允许普通文件与目录")
+            tar.extractall(tmp)
+        root = tmp
+        entries = os.listdir(tmp)
+        if len(entries) == 1 and os.path.isdir(os.path.join(tmp, entries[0])):
+            root = os.path.join(tmp, entries[0])
+        if not os.path.isfile(os.path.join(root, "plugin.json")):
+            raise ValueError("插件包缺少 plugin.json")
+        man = json.loads(read_text(os.path.join(root, "plugin.json"), 128 * 1024))
+        if str(man.get("id") or "") != pid:
+            raise ValueError("插件包 id 与市场条目不一致")
+        dest = os.path.join(PLUGIN_DIR, pid)
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        shutil.copytree(root, dest)
+        for base, _dirs, files in os.walk(dest):
+            for name in files:
+                if name.endswith((".sh", ".py")) or name in ("run.sh", "etctl"):
+                    os.chmod(os.path.join(base, name), 0o755)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    load_plugins(force=True)
+    return {"ok": True, "output": "已从市场安装 %s v%s（sha256 %s…）"
+            % (pid, ent.get("version") or man.get("version") or "", got[:12]),
+            **plugin_states()}
 
 
 def declared_services():
@@ -972,6 +1306,10 @@ def plugin_entry(man, mans):
         "description": man.get("description") or "",
         "category": man.get("category") or "other",
         "requires": man.get("requires") or [],
+        "conflicts": man.get("conflicts") or [],
+        "capabilities": [c["label"] for c in _caps_of(man)],
+        "has_settings": bool(_psettings_form(man)),
+        "blocked": "" if st["installed"] else _dep_block(man, mans),
         "panel_tabs": (man.get("panel") or {}).get("tabs") or [],
         "actions": acts,
         "source": man.get("source", "builtin"),
@@ -1125,6 +1463,9 @@ def plugin_install(pid, values):
     st = _state_of(man)
     if st["installed"]:
         raise ValueError("插件已安装，如需改动请重新部署或先卸载")
+    block = _dep_block(man, mans)
+    if block:
+        raise ValueError(block)
 
     kind = install.get("kind") or ""
     form = _form_of(man, mans)
@@ -1590,6 +1931,20 @@ class Handler(BaseHTTPRequestHandler):
             elif path in ("/api/plugins", "/api/components"):
                 if self.require_auth():
                     self.send_json(200, plugin_states())
+            elif path == "/api/market":
+                if self.require_auth():
+                    q = parse_qs(urlparse(self.path).query)
+                    try:
+                        self.send_json(200, market_payload(force=(q.get("refresh") or ["0"])[0] == "1"))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+            elif path == "/api/plugin/settings":
+                if self.require_auth():
+                    q = parse_qs(urlparse(self.path).query)
+                    try:
+                        self.send_json(200, plugin_settings_state((q.get("id") or [""])[0]))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
             elif path == "/api/plugin/logs":
                 q = parse_qs(urlparse(self.path).query)
                 if self.require_auth():
@@ -1717,6 +2072,27 @@ class Handler(BaseHTTPRequestHandler):
                 confirm = str(body.get("confirm", ""))
                 try:
                     self.send_json(200, plugin_action(pid, action, confirm))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except RuntimeError as exc:
+                    self.send_json(409, {"error": str(exc)})
+            elif path == "/api/plugin/settings":
+                body = self.body_json()
+                pid = str(body.get("name") or body.get("id") or "")
+                values = body.get("values") or {}
+                if not isinstance(values, dict):
+                    self.send_json(400, {"error": "values 必须是对象"})
+                    return
+                try:
+                    self.send_json(200, plugin_settings_save(pid, values))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except RuntimeError as exc:
+                    self.send_json(409, {"error": str(exc)})
+            elif path == "/api/market/install":
+                body = self.body_json()
+                try:
+                    self.send_json(200, market_install(str(body.get("name") or body.get("id") or "")))
                 except ValueError as exc:
                     self.send_json(400, {"error": str(exc)})
                 except RuntimeError as exc:
@@ -2065,6 +2441,7 @@ th{color:var(--muted);font-weight:500;font-size:11px;text-transform:uppercase;le
 tr:last-child td{border-bottom:0}
 .dot{display:inline-block;width:7px;height:7px;border-radius:99px;margin-right:6px;background:#64748b}
 .dot.ok{background:var(--green)}.dot.bad{background:var(--red)}.dot.warn{background:var(--amber)}
+.tag{display:inline-block;padding:1px 7px;margin:0 4px 4px 0;border:1px solid var(--line);border-radius:99px;font-size:11px;color:var(--muted)}
 code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 pre{background:var(--pre);border:1px solid var(--line);border-radius:10px;padding:13px;overflow:auto;max-height:420px;font-size:12px;white-space:pre-wrap;word-break:break-all}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -2138,6 +2515,10 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <h3 class="sec">插件市场</h3>
   <p class="small muted">仓库内置插件；把插件目录放进 <code>plugins/&lt;id&gt;/plugin.json</code> 后刷新即可出现在这里。</p>
   <div class="grid" id="marketGrid"></div>
+  <h3 class="sec">在线市场</h3>
+  <p class="small muted">索引地址由 <code>PLUGIN_INDEX_URLS</code> 配置，可配多个源；安装前校验 sha256，只接受 https 包。</p>
+  <div class="row"><button class="mini" id="marketRefresh">刷新市场</button><span class="small muted" id="marketMeta">未加载</span></div>
+  <div class="grid" id="marketRemote" style="margin-top:10px"></div>
   <h3 class="sec">插件日志</h3>
   <div class="row">
     <select id="pluginLogSel"></select>
@@ -2259,6 +2640,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
 <section id="tab-install">
   <h2 id="installTitle">安装插件</h2>
   <p class="small muted" id="installHint">表单由插件清单声明，面板统一渲染与校验。</p>
+  <div id="installCaps" class="small muted" style="margin-bottom:10px"></div>
   <div class="grid" id="installForm"></div>
   <div class="row" style="margin-top:14px">
     <button class="primary" id="installBtn">开始安装</button>
@@ -2267,6 +2649,19 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   </div>
   <h3 class="sec">安装日志</h3>
   <pre id="installLog">-</pre>
+</section>
+
+<section id="tab-psettings">
+  <h2 id="psettingsTitle">插件参数</h2>
+  <p class="small muted" id="psettingsHint">参数保存到插件自己的 env 文件（600），保存后按插件声明自动重载。</p>
+  <div class="grid" id="psettingsForm"></div>
+  <div class="row" style="margin-top:14px">
+    <button class="primary" id="psettingsSave">保存</button>
+    <button class="mini" id="psettingsBack">返回插件</button>
+    <span class="small muted" id="psettingsMeta"></span>
+  </div>
+  <h3 class="sec">输出</h3>
+  <pre id="psettingsOut">-</pre>
 </section>
 
 <section id="tab-settings">
@@ -2378,21 +2773,29 @@ const PLUGIN_VERBS={install:["primary","安装"],start:["","启动"],restart:[""
 let PLUGINS=[];
 function escAttr(x){return esc(x);}
 function pluginButtons(p){
-  return (p.actions||[]).map(a=>{
+  const btns=(p.actions||[]).map(a=>{
     const m=PLUGIN_VERBS[a]||["",a];
-    return `<button class="mini ${m[0]}" data-pid="${escAttr(p.id)}" data-pact="${a}" data-plabel="${escAttr(p.name)}">${m[1]}</button>`;
-  }).join(" ")||`<span class="small muted">无可用操作</span>`;
+    const off=a==="install"&&p.blocked;
+    return `<button class="mini ${m[0]}" data-pid="${escAttr(p.id)}" data-pact="${a}" data-plabel="${escAttr(p.name)}"${off?" disabled title=\""+escAttr(p.blocked)+"\"":""}>${m[1]}</button>`;
+  });
+  if(p.installed&&p.has_settings)
+    btns.unshift(`<button class="mini" data-pid="${escAttr(p.id)}" data-pact="settings" data-plabel="${escAttr(p.name)}">参数</button>`);
+  return btns.join(" ")||`<span class="small muted">无可用操作</span>`;
 }
 function pluginCard(p){
   const dot=p.running?"ok":p.installed?"warn":"bad";
   const state=p.running?"运行中":p.installed?"已安装 · 未运行":"未安装";
   const meta=[p.version?"v"+p.version:"",p.rss_kb?fmtBytes(p.rss_kb):""].filter(Boolean).join(" · ");
+  const caps=(p.capabilities||[]).map(c=>`<span class="tag">${esc(c)}</span>`).join(" ");
+  const block=p.blocked?`<div class="small" style="margin-top:2px;color:#b45309">${esc(p.blocked)}</div>`:"";
   return `<div class="card">
     <h3>${esc(p.name)}</h3>
     <div class="big"><span class="dot ${dot}"></span>${state}</div>
     <div class="small">${esc(p.summary||"")}</div>
     <div class="small muted" style="margin-top:2px">${esc(p.description||"")}</div>
     <div class="small muted" style="margin-top:2px">${esc(meta)}</div>
+    ${caps?`<div class="small" style="margin-top:6px">${caps}</div>`:""}
+    ${block}
     <div class="row" style="margin-top:10px">${pluginButtons(p)}</div>
   </div>`;
 }
@@ -2451,6 +2854,7 @@ async function pluginClick(pid,action,label){
   if(!p)return;
   const out=document.getElementById("pluginOut");
   if(action==="install"){openInstall(pid);return;}
+  if(action==="settings"){openPluginSettings(pid);return;}
   const verb=PLUGIN_VERBS[action]?PLUGIN_VERBS[action][1]:action;
   if(action==="uninstall"){
     const typed=prompt(`卸载「${label}」会停止服务并删除其配置与数据。\n\n请输入插件 ID ${pid} 确认：`);
@@ -2474,13 +2878,88 @@ document.getElementById("pluginLogBtn").onclick=loadPluginLog;
 document.getElementById("pluginLogSel").onchange=loadPluginLog;
 document.getElementById("pluginLogLines").onchange=loadPluginLog;
 
+// ---- 插件参数（settings）：渲染/保存都走通用表单
+let PSETTINGS={pid:"",ctl:null};
+async function openPluginSettings(pid){
+  const out=document.getElementById("psettingsOut");
+  out.textContent="-";
+  try{
+    const d=await api("/api/plugin/settings?id="+encodeURIComponent(pid));
+    PSETTINGS.pid=pid;
+    document.getElementById("psettingsTitle").textContent="参数 · "+d.name;
+    document.getElementById("psettingsHint").textContent=d.hint||"参数保存到插件自己的 env 文件（600），保存后按插件声明自动重载。";
+    PSETTINGS.ctl=renderForm(document.getElementById("psettingsForm"),d.form,d.values,{});
+    document.getElementById("psettingsMeta").textContent=d.file||"";
+    document.getElementById("psettingsForm").dataset.pid=pid;
+    setTab("psettings");
+  }catch(e){toast("读取参数失败："+e.message);}
+}
+document.getElementById("psettingsSave").onclick=async()=>{
+  if(!PSETTINGS.ctl||!PSETTINGS.pid)return;
+  const out=document.getElementById("psettingsOut");
+  out.textContent="保存中…";
+  try{
+    const r=await api("/api/plugin/settings",{method:"POST",body:{name:PSETTINGS.pid,values:PSETTINGS.ctl.values()}});
+    out.textContent=r.output||"已保存";
+    if(r.items)renderPlugins({items:r.items});
+    toast(r.ok?"参数已保存":"保存失败，见输出");
+  }catch(e){out.textContent="保存失败："+e.message;toast("保存失败："+e.message);}
+};
+document.getElementById("psettingsBack").onclick=()=>{loadPlugins();setTab("plugins");};
+
+// ---- 在线插件市场
+let MARKET_ITEMS=[];
+function marketCard(m){
+  const st=m.installed?"已安装":m.local?"已内置（本地已存在）":"可下载安装";
+  const dot=m.installed?"info":m.local?"warn":"ok";
+  const caps=(m.capabilities||[]).map(c=>`<span class="tag">${esc(c)}</span>`).join(" ");
+  const meta=[m.version?"v"+m.version:"",m.category||""].filter(Boolean).join(" · ");
+  const btn=(m.local||m.installed)
+    ? `<span class="small muted">${m.installed?"已安装":"内置，直接在上方安装"}</span>`
+    : `<button class="mini primary" data-mid="${escAttr(m.id)}">从市场安装</button>`;
+  return `<div class="card">
+    <h3>${esc(m.name)}</h3>
+    <div class="big"><span class="dot ${dot}"></span>${esc(st)}</div>
+    <div class="small muted">${esc(m.description||"")}</div>
+    <div class="small muted" style="margin-top:2px">${esc(meta)}</div>
+    ${caps?`<div class="small" style="margin-top:6px">${caps}</div>`:""}
+    <div class="row" style="margin-top:10px">${btn}</div>
+  </div>`;
+}
+function renderMarket(d){
+  MARKET_ITEMS=d.items||[];
+  const box=document.getElementById("marketRemote");
+  box.innerHTML=MARKET_ITEMS.map(marketCard).join("")||`<div class="card"><div class="small muted">市场索引为空</div></div>`;
+  box.querySelectorAll("button[data-mid]").forEach(b=>{b.onclick=()=>marketInstall(b.dataset.mid);});
+  const err=(d.errors||[]).length?` · 索引错误 ${d.errors.length} 个`:"";
+  document.getElementById("marketMeta").textContent=`${MARKET_ITEMS.length} 个条目 · ${d.arch||""}${err}`;
+  if((d.errors||[]).length)document.getElementById("marketMeta").title=d.errors.join("\n");
+}
+async function loadMarket(force){
+  document.getElementById("marketMeta").textContent="加载中…";
+  try{renderMarket(await api("/api/market"+(force?"?refresh=1":"")));}
+  catch(e){document.getElementById("marketMeta").textContent="市场读取失败："+e.message;}
+}
+async function marketInstall(pid){
+  const out=document.getElementById("pluginOut");
+  out.textContent="正在下载并校验 "+pid+" …";
+  try{
+    const r=await api("/api/market/install",{method:"POST",body:{name:pid}});
+    out.textContent=r.output||"完成";
+    if(r.items)renderPlugins({items:r.items});
+    toast("市场安装完成");
+    loadMarket(false);loadStatus();
+  }catch(e){out.textContent="安装失败："+e.message;toast("安装失败："+e.message);}
+}
+document.getElementById("marketRefresh").onclick=()=>loadMarket(true);
+
 function setTab(name){
   document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.tab===name));
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
   if(name==="logs")loadLogs();
   if(name==="nodes")loadNodes();
   if(name==="settings")loadSettings();
-  if(name==="plugins")loadPlugins();
+  if(name==="plugins"){loadPlugins();loadMarket(false);}
   if(name==="relay")loadRelay();
 }
 document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();if(a.hidden)return;setTab(a.dataset.tab);});
@@ -2598,6 +3077,13 @@ function openInstall(pid){
   const preset=Object.assign({},p.install.preset||{});
   document.getElementById("installTitle").textContent="安装 · "+p.name;
   document.getElementById("installHint").textContent=p.install.hint||"表单由插件清单声明，面板统一渲染与校验。";
+  const caps=p.capabilities||[];
+  const reqs=p.requires||[];
+  document.getElementById("installCaps").innerHTML=[
+    caps.length?"将获得："+caps.map(c=>`<span class="tag">${esc(c)}</span>`).join(""):"",
+    reqs.length?`依赖：<code>${esc(reqs.join("、"))}</code>`:"",
+    p.blocked?`<span style="color:#b45309">${esc(p.blocked)}</span>`:""
+  ].filter(Boolean).join("　");
   document.getElementById("installLog").textContent="-";
   INSTALL.ctl=renderForm(document.getElementById("installForm"), form, preset, {
     custom:(f,host,state,refresh)=>renderInstallProtos(host,state,refresh)
@@ -2632,7 +3118,9 @@ async function submitInstall(){
     protocols.forEach(k=>{const el=document.querySelector(`#installForm input[data-port="${k}"]`);ports[k]=el?el.value:"";});
     values.protocols=protocols;values.ports=ports;
   }
-  if(!confirm(`开始安装「${p.name}」？现有服务可能短暂中断。`))return;
+  if(p.blocked){toast(p.blocked);return;}
+  const capText=(p.capabilities||[]).length?"\n\n将获得：\n- "+(p.capabilities||[]).join("\n- "):"";
+  if(!confirm(`开始安装「${p.name}」？现有服务可能短暂中断。${capText}`))return;
   const btn=document.getElementById("installBtn");
   btn.disabled=true;
   document.getElementById("installLog").textContent="提交中…";
@@ -2801,7 +3289,7 @@ $("#savePass").onclick=async()=>{
 $("#logout").onclick=async()=>{await fetch("/logout",{method:"POST"});location="/login";};
 
 loadStatus();
-loadPlugins();
+loadPlugins();loadMarket(false);
 setInterval(()=>{if(document.visibilityState==="visible")loadStatus();},5000);
 setInterval(()=>{if(document.visibilityState==="visible"&&$("#tab-logs").classList.contains("on"))loadLogs();},10000);
 </script>

@@ -1,0 +1,66 @@
+{
+  "id": "timesync",
+  "name": "时间同步",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "统一配置 NTP 服务器（chrony / systemd-timesyncd 自适应），修正漂移",
+  "capabilities": [
+    "NTP 服务器配置",
+    "chrony/timesyncd 自适应",
+    "缺组件自动安装"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/timesync.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/timesync/run.sh",
+        "install",
+        "P_SERVER={{server}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "server",
+        "label": "NTP 服务器",
+        "type": "text",
+        "default": "ntp.aliyun.com"
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/timesync/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "timesync",
+      "label": "移除配置"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "server",
+        "label": "NTP 服务器",
+        "type": "text"
+      }
+    ],
+    "file": "{{confdir}}/plugins/timesync.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/timesync/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

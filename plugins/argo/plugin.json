@@ -77,5 +77,11 @@
       "unit": "argo",
       "match": "/agsbx/cloudflared"
     }
-  ]
+  ],
+  "capabilities": [
+    "免端口公网入口",
+    "固定域名隧道",
+    "临时域名回退"
+  ],
+  "conflicts": []
 }

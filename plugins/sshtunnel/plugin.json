@@ -1,0 +1,144 @@
+{
+  "id": "sshtunnel",
+  "name": "反向 SSH 隧道",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "用 ssh -R 把远端端口映射回本机服务，断线自动重连，适合无公网 IP 的机器",
+  "capabilities": [
+    "反向端口映射",
+    "断线自动重连",
+    "复用系统 ssh，无额外二进制"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/sshtunnel.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/sshtunnel/run.sh",
+        "install",
+        "P_REMOTE={{remote}}",
+        "P_RPORT={{rport}}",
+        "P_LPORT={{lport}}",
+        "P_KEY={{key}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "remote",
+        "label": "远端主机",
+        "type": "text",
+        "required": true,
+        "placeholder": "user@relay.example.com"
+      },
+      {
+        "key": "rport",
+        "label": "远端端口",
+        "type": "number",
+        "default": 22022,
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "lport",
+        "label": "本机端口",
+        "type": "number",
+        "default": 22,
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "key",
+        "label": "私钥路径（可选）",
+        "type": "text",
+        "placeholder": "/root/.ssh/id_ed25519"
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "start": [
+      [
+        "{{prefix}}/plugins/sshtunnel/run.sh",
+        "start"
+      ]
+    ],
+    "stop": [
+      [
+        "{{prefix}}/plugins/sshtunnel/run.sh",
+        "stop"
+      ]
+    ],
+    "restart": [
+      [
+        "{{prefix}}/plugins/sshtunnel/run.sh",
+        "restart"
+      ]
+    ],
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/sshtunnel/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "sshtunnel",
+      "label": "移除隧道"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "remote",
+        "label": "远端主机",
+        "type": "text"
+      },
+      {
+        "key": "rport",
+        "label": "远端端口",
+        "type": "number",
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "lport",
+        "label": "本机端口",
+        "type": "number",
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "key",
+        "label": "私钥路径",
+        "type": "text"
+      }
+    ],
+    "hint": "保存后重建隧道；远端需允许 GatewayPorts 或绑定 127.0.0.1。",
+    "file": "{{confdir}}/plugins/sshtunnel.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/sshtunnel/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "services": [
+    {
+      "name": "ams-sshtunnel",
+      "label": "SSH 隧道",
+      "unit": "ams-sshtunnel",
+      "match": "ssh .*-R 127.0.0.1"
+    }
+  ],
+  "logs": [
+    {
+      "label": "sshtunnel",
+      "path": "{{logdir}}/ams-sshtunnel.log"
+    }
+  ]
+}

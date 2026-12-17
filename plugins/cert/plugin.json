@@ -1,0 +1,118 @@
+{
+  "id": "cert",
+  "name": "TLS 证书",
+  "version": "1.0.0",
+  "category": "security",
+  "description": "生成并自动续期自签证书，供面板/内部服务做 HTTPS",
+  "capabilities": [
+    "自签证书生成",
+    "RSA/ECDSA",
+    "到期自动续期",
+    "零常驻"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/cert.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/cert/run.sh",
+        "install",
+        "P_DOMAIN={{domain}}",
+        "P_DAYS={{days}}",
+        "P_KEYTYPE={{keytype}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "domain",
+        "label": "域名",
+        "type": "text",
+        "required": true,
+        "placeholder": "panel.example.com"
+      },
+      {
+        "key": "days",
+        "label": "有效期（天）",
+        "type": "number",
+        "default": 365,
+        "min": 30,
+        "max": 3650
+      },
+      {
+        "key": "keytype",
+        "label": "密钥类型",
+        "type": "select",
+        "default": "rsa",
+        "options": [
+          {
+            "value": "rsa",
+            "label": "RSA 2048"
+          },
+          {
+            "value": "ec",
+            "label": "ECDSA P-256"
+          }
+        ]
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/cert/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "cert",
+      "label": "卸载证书管理"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "domain",
+        "label": "域名",
+        "type": "text"
+      },
+      {
+        "key": "days",
+        "label": "有效期（天）",
+        "type": "number",
+        "min": 30,
+        "max": 3650
+      },
+      {
+        "key": "keytype",
+        "label": "密钥类型",
+        "type": "select",
+        "default": "rsa",
+        "options": [
+          {
+            "value": "rsa",
+            "label": "RSA 2048"
+          },
+          {
+            "value": "ec",
+            "label": "ECDSA P-256"
+          }
+        ]
+      }
+    ],
+    "hint": "保存后立即检查并续期。",
+    "file": "{{confdir}}/plugins/cert.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/cert/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

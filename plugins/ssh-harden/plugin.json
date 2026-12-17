@@ -1,0 +1,146 @@
+{
+  "id": "ssh-harden",
+  "name": "SSH 加固",
+  "version": "1.0.0",
+  "category": "security",
+  "description": "统一管理 SSH 端口、密码登录与 root 登录策略，改完先 sshd -t 校验再重载",
+  "capabilities": [
+    "SSH 端口调整",
+    "密码登录开关",
+    "root 登录策略",
+    "配置校验与自动回滚"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/ssh-harden.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/ssh-harden/run.sh",
+        "install",
+        "P_PORT={{port}}",
+        "P_PASSWORD={{password}}",
+        "P_ROOT={{root}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "port",
+        "label": "SSH 端口",
+        "type": "number",
+        "default": 22,
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "password",
+        "label": "密码登录",
+        "type": "select",
+        "default": "yes",
+        "options": [
+          {
+            "value": "yes",
+            "label": "允许"
+          },
+          {
+            "value": "no",
+            "label": "禁止（仅密钥）"
+          }
+        ]
+      },
+      {
+        "key": "root",
+        "label": "root 登录",
+        "type": "select",
+        "default": "prohibit-password",
+        "options": [
+          {
+            "value": "prohibit-password",
+            "label": "仅密钥"
+          },
+          {
+            "value": "yes",
+            "label": "允许密码"
+          },
+          {
+            "value": "no",
+            "label": "禁止"
+          }
+        ]
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/ssh-harden/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "ssh-harden",
+      "label": "移除加固"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "port",
+        "label": "SSH 端口",
+        "type": "number",
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "password",
+        "label": "密码登录",
+        "type": "select",
+        "default": "yes",
+        "options": [
+          {
+            "value": "yes",
+            "label": "允许"
+          },
+          {
+            "value": "no",
+            "label": "禁止（仅密钥）"
+          }
+        ]
+      },
+      {
+        "key": "root",
+        "label": "root 登录",
+        "type": "select",
+        "default": "prohibit-password",
+        "options": [
+          {
+            "value": "prohibit-password",
+            "label": "仅密钥"
+          },
+          {
+            "value": "yes",
+            "label": "允许密码"
+          },
+          {
+            "value": "no",
+            "label": "禁止"
+          }
+        ]
+      }
+    ],
+    "hint": "保存后自动 sshd -t 校验，失败会回滚配置。",
+    "file": "{{confdir}}/plugins/ssh-harden.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/ssh-harden/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

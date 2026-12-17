@@ -1,0 +1,69 @@
+{
+  "id": "portfwd",
+  "name": "端口转发",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "用内核 NAT 把本机端口转发到内网/隧道地址，零常驻进程",
+  "capabilities": [
+    "TCP/UDP 端口转发",
+    "内核 DNAT",
+    "无需额外二进制"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/portfwd.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/portfwd/run.sh",
+        "install",
+        "P_RULES={{rules}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "rules",
+        "label": "规则",
+        "type": "text",
+        "required": true,
+        "hint": "格式 tcp:8080:10.0.0.2:80,udp:5353:10.0.0.3:53"
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/portfwd/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "portfwd",
+      "label": "清除转发"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "rules",
+        "label": "规则",
+        "type": "text",
+        "hint": "tcp:本机端口:目标IP:目标端口"
+      }
+    ],
+    "hint": "保存后重建全部转发规则。",
+    "file": "{{confdir}}/plugins/portfwd.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/portfwd/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,193 @@
+{
+  "id": "cf-tunnel",
+  "name": "Cloudflare 隧道组网",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "cloudflared 隧道 + Zero Trust 私网路由：免端口暴露服务，并让 WARP 客户端接入本机私网",
+  "capabilities": [
+    "免端口公网入口",
+    "Zero Trust 私网路由",
+    "WARP 客户端组网",
+    "路由自动下发",
+    "官方 cloudflared 二进制"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/cf-tunnel.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/cf-tunnel/run.sh",
+        "install",
+        "P_TOKEN={{token}}",
+        "P_PROTO={{proto}}",
+        "P_DOMAIN={{domain}}",
+        "P_LOCAL={{local}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "token",
+        "label": "隧道 Token",
+        "type": "password",
+        "required": true,
+        "hint": "Zero Trust → Networks → Tunnels 复制"
+      },
+      {
+        "key": "proto",
+        "label": "传输协议",
+        "type": "select",
+        "default": "auto",
+        "options": [
+          {
+            "value": "auto",
+            "label": "自动"
+          },
+          {
+            "value": "http2",
+            "label": "HTTP/2"
+          },
+          {
+            "value": "quic",
+            "label": "QUIC"
+          }
+        ]
+      },
+      {
+        "key": "domain",
+        "label": "公网域名（可选）",
+        "type": "text",
+        "placeholder": "app.example.com"
+      },
+      {
+        "key": "local",
+        "label": "本地服务地址",
+        "type": "text",
+        "default": "http://127.0.0.1:26220"
+      }
+    ],
+    "hint": "Token 必填；组网所需的账号与 API Token 可在装好后到「参数」里补。"
+  },
+  "actions": {
+    "start": [
+      [
+        "{{prefix}}/plugins/cf-tunnel/run.sh",
+        "start"
+      ]
+    ],
+    "stop": [
+      [
+        "{{prefix}}/plugins/cf-tunnel/run.sh",
+        "stop"
+      ]
+    ],
+    "restart": [
+      [
+        "{{prefix}}/plugins/cf-tunnel/run.sh",
+        "restart"
+      ]
+    ],
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/cf-tunnel/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "cf-tunnel",
+      "label": "卸载隧道组网"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "token",
+        "label": "隧道 Token",
+        "type": "password",
+        "hint": "留空不修改"
+      },
+      {
+        "key": "proto",
+        "label": "传输协议",
+        "type": "select",
+        "default": "auto",
+        "options": [
+          {
+            "value": "auto",
+            "label": "自动"
+          },
+          {
+            "value": "http2",
+            "label": "HTTP/2"
+          },
+          {
+            "value": "quic",
+            "label": "QUIC"
+          }
+        ]
+      },
+      {
+        "key": "domain",
+        "label": "公网域名",
+        "type": "text",
+        "placeholder": "app.example.com"
+      },
+      {
+        "key": "local",
+        "label": "本地服务地址",
+        "type": "text",
+        "placeholder": "http://127.0.0.1:26220"
+      },
+      {
+        "key": "account",
+        "label": "账号 ID",
+        "type": "text",
+        "hint": "组网路由需要"
+      },
+      {
+        "key": "api_token",
+        "label": "API Token",
+        "type": "password",
+        "hint": "权限：Zero Trust Tunnel Routes:Edit"
+      },
+      {
+        "key": "tunnel_id",
+        "label": "隧道 ID",
+        "type": "text"
+      },
+      {
+        "key": "routes",
+        "label": "私网网段",
+        "type": "text",
+        "placeholder": "10.0.0.0/8,192.168.1.0/24"
+      }
+    ],
+    "hint": "组网 = 隧道 + 私网路由；填好账号/Token/隧道 ID/网段后保存即自动下发路由。",
+    "file": "{{confdir}}/plugins/cf-tunnel.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/cf-tunnel/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "services": [
+    {
+      "name": "cf-tunnel",
+      "label": "Cloudflared",
+      "unit": "cf-tunnel",
+      "match": "cf-tunnel/cloudflared"
+    }
+  ],
+  "logs": [
+    {
+      "label": "cloudflared",
+      "path": "{{logdir}}/cf-tunnel.log"
+    }
+  ]
+}

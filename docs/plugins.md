@@ -36,13 +36,16 @@ plugins/
 | `version` | 否 | 显示版本 |
 | `category` | 否 | 分组，如 `network` / `storage` / `other` |
 | `description` | 否 | 一句话说明 |
-| `requires` | 否 | 依赖插件 ID 列表（仅提示用途，不做强校验） |
+| `requires` | 否 | 依赖插件 ID 列表：**安装前强校验**，缺任一依赖直接 400 并禁用安装按钮 |
+| `conflicts` | 否 | 互斥插件 ID 列表：**安装前强校验**，任一已安装则拒绝 |
+| `capabilities` | 否 | 能力清单（字符串或 `{label,hint}`）：安装确认框、插件卡片、市场均展示 |
 | `provides` | 否 | 提供的能力名（文档 / 市场展示） |
 | `probe` | 是 | 状态探测规则，见 §3 |
 | `panel` | 否 | 注册的菜单页签，见 §4 |
 | `install` | 否 | 安装入口；缺省表示不能由面板安装 |
 | `actions` | 否 | `start` / `stop` / `restart` / `uninstall`，见 §5 |
 | `logs` | 否 | 可在面板查看的日志，见 §6 |
+| `settings` | 否 | 装后参数：`file` + `form` + `reload`，见 §5.4 |
 
 ### 占位符
 
@@ -55,6 +58,7 @@ plugins/
 | `{{ags_home}}` | 节点数据目录（默认 `~/agsbx`） |
 | `{{et_home}}` | EasyTier 目录（默认 `$PREFIX/easytier`） |
 | `{{conf}}` | `nodes.env` |
+| `{{confdir}}` | 配置目录（默认 `/etc/ams`） |
 
 ---
 
@@ -171,6 +175,42 @@ plugins/
 
 已安装的插件拒绝再次安装；`cmd` 的表单值只作为独立 argv 传入，且限制在 `[A-Za-z0-9._:/=+@-]`。
 
+`cmd` 类插件约定把参数写成 `P_<KEY>={{key}}`，空值也不会丢位置；脚本里用
+`plugins/_shared/lib.sh` 的 `kv_parse "$@"` + `kv <key> <默认值>` 读取，再 `env_save` 落到
+`/etc/ams/plugins/<id>.env`（600）。该 env 文件同时是默认的 `probe.files`，装完即视为已安装。
+
+#### 依赖与能力（强校验）
+
+```json
+"requires": ["nodes"],
+"conflicts": ["easytier"],
+"capabilities": ["WARP 出站", "降低落地风控"]
+```
+
+- `requires` / `conflicts` 在**安装前**校验：缺依赖或冲突已装时，`POST /api/plugin/install`
+  直接 400，卡片上的安装按钮置灰并显示原因（`blocked` 字段），不是提示文案。
+- `capabilities` 会出现在插件卡片、安装向导顶部和确认框里，安装前即可看到会得到什么能力。
+
+### 5.4 settings（装后改参数）
+
+```json
+"settings": {
+  "file": "{{confdir}}/plugins/bbr.env",
+  "hint": "保存后立即 sysctl --system 生效",
+  "form": [
+    {"key": "cong", "type": "select", "label": "拥塞控制", "default": "bbr",
+     "options": [{"value": "bbr", "label": "bbr"}, {"value": "cubic", "label": "cubic"}]},
+    {"key": "secret", "type": "password", "label": "密钥（留空不修改）"}
+  ],
+  "reload": [["{{prefix}}/plugins/bbr/run.sh", "apply"]]
+}
+```
+
+- 字段类型、校验、`show_if` 与安装表单**完全一致**（同一个 `renderForm()`）。
+- 值以 `P_<KEY>` 写入 `settings.file`（原子写、600）；`password` 类型不回显，留空表示不修改。
+- 保存后按 `reload` 的固定 argv 重载一次；输出里出现的密码值会被替换成 `****`。
+- 插件卡片出现「参数」按钮的充要条件：已安装且声明了 `settings.form`。
+
 ### 5.2 动作
 
 值可以是：
@@ -212,6 +252,10 @@ plugins/
 | GET | `/api/plugins` | 全部插件（已安装 + 市场）及状态 |
 | POST | `/api/plugin` | `{"name":"<id>","action":"install\|start\|stop\|restart\|uninstall","confirm":"<id>"}` |
 | GET | `/api/plugin/logs?id=&i=&lines=` | 插件日志尾部 |
+| GET | `/api/plugin/settings?id=<id>` | 插件参数 schema + 当前值（密码不回显） |
+| POST | `/api/plugin/settings` | `{"name":"<id>","values":{"<key>":"<value>"}}`，保存并按 `reload` 重载 |
+| GET | `/api/market[?refresh=1]` | 合并多索引源后的市场列表（按 `arch` / `min_panel` 过滤） |
+| POST | `/api/market/install` | `{"name":"<id>"}` 下载 → 校验 sha256 → 解包到 `$PREFIX/plugins/<id>` |
 
 兼容别名：`/api/components`、`/api/component`（旧版组件接口）。
 
@@ -219,12 +263,45 @@ plugins/
 
 ## 8. 插件市场
 
-当前阶段是**本地市场**：扫描 `$PREFIX/plugins/` 即市场，未安装的插件自动列在「插件市场」区域。
-扩展点：
+两个层次：
 
-- 设置 `PLUGIN_INDEX_URL=https://.../index.json`（面板 env）后，后续可把远端索引并入市场列表；
-  当前版本只读取本地目录，远端安装尚未实现，不要依赖。
-- 第三方插件建议自带 `install.src/plugin.json`，复制到 `$PREFIX/plugins/<id>/` 后刷新即可。
+1. **本地市场**：扫描 `$PREFIX/plugins/`，未安装的插件自动列在「插件市场」区域，点安装走通用向导。
+2. **在线市场**：`PLUGIN_INDEX_URLS`（逗号/空格分隔，可多个源）指向 `index.json`，
+   面板合并去重后按 `arch` 与 `min_panel` 过滤；同一 id 以先出现的源为准。
+
+索引格式（`tools/gen-market.sh` 生成）：
+
+```json
+{
+  "schema": 1,
+  "plugins": [
+    {
+      "id": "bbr",
+      "name": "内核网络调优",
+      "version": "1.0.0",
+      "category": "system",
+      "description": "开启 BBR 与 fq 队列",
+      "capabilities": ["BBR 拥塞控制"],
+      "requires": [],
+      "conflicts": [],
+      "arch": ["any"],
+      "min_panel": "1.7.0",
+      "url": "plugins/bbr-1.0.0.tar.gz",
+      "sha256": "…64 位十六进制…",
+      "size": 1699
+    }
+  ]
+}
+```
+
+安装流程与约束：
+
+- 只接受 `http(s)` 包地址；https 索引下拒绝明文 http 包。
+- **必须**有 `sha256`，下载后逐字节校验，不匹配直接 400，不解包。
+- 解包前检查成员路径（拒绝绝对路径与 `..`）、只允许普通文件/目录。
+- 包内 `plugin.json` 的 `id` 必须与索引条目一致。
+- 不执行未校验的第三方脚本；装完只出现在插件列表里，仍需手动点安装并确认能力。
+- `arch` 缺省为 `any`；`x86_64` / `aarch64` 分别匹配 `amd64` / `arm64`。
 
 ---
 

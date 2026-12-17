@@ -1,0 +1,69 @@
+{
+  "id": "hosts",
+  "name": "hosts 解析",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "维护 /etc/hosts 自定义段，做域名固定解析或屏蔽，带标记可干净回滚",
+  "capabilities": [
+    "自定义 hosts 段",
+    "可回滚",
+    "零常驻"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/hosts.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/hosts/run.sh",
+        "install",
+        "P_ENTRIES={{entries}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "entries",
+        "label": "解析条目",
+        "type": "text",
+        "required": true,
+        "hint": "多条用分号分隔：1.2.3.4 a.com;5.6.7.8 b.com"
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/hosts/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "hosts",
+      "label": "移除解析"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "entries",
+        "label": "解析条目",
+        "type": "text",
+        "hint": "多条用分号分隔"
+      }
+    ],
+    "hint": "保存后只替换 # ams begin/# ams end 之间的内容。",
+    "file": "{{confdir}}/plugins/hosts.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/hosts/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,116 @@
+{
+  "id": "healthcheck",
+  "name": "健康自检",
+  "version": "1.0.0",
+  "category": "monitor",
+  "description": "定时检查内存、磁盘与面板可达性，异常时推送 webhook，零常驻",
+  "capabilities": [
+    "内存/磁盘阈值",
+    "面板可达性检查",
+    "webhook 告警",
+    "零常驻"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/healthcheck.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/healthcheck/run.sh",
+        "install",
+        "P_MEM={{mem}}",
+        "P_DISK={{disk}}",
+        "P_WEBHOOK={{webhook}}",
+        "P_EVERY={{every}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "mem",
+        "label": "内存告警阈值（%）",
+        "type": "number",
+        "default": 90,
+        "min": 50,
+        "max": 99
+      },
+      {
+        "key": "disk",
+        "label": "磁盘告警阈值（%）",
+        "type": "number",
+        "default": 90,
+        "min": 50,
+        "max": 99
+      },
+      {
+        "key": "webhook",
+        "label": "Webhook 地址（可选）",
+        "type": "text",
+        "placeholder": "https://..."
+      },
+      {
+        "key": "every",
+        "label": "间隔（分钟）",
+        "type": "number",
+        "default": 5,
+        "min": 1,
+        "max": 1440
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/healthcheck/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "healthcheck",
+      "label": "卸载自检"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "mem",
+        "label": "内存告警阈值（%）",
+        "type": "number",
+        "min": 50,
+        "max": 99
+      },
+      {
+        "key": "disk",
+        "label": "磁盘告警阈值（%）",
+        "type": "number",
+        "min": 50,
+        "max": 99
+      },
+      {
+        "key": "webhook",
+        "label": "Webhook 地址",
+        "type": "text"
+      },
+      {
+        "key": "every",
+        "label": "间隔（分钟）",
+        "type": "number",
+        "min": 1,
+        "max": 1440
+      }
+    ],
+    "hint": "webhook 支持飞书/钉钉/Slack 的 text 字段。",
+    "file": "{{confdir}}/plugins/healthcheck.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/healthcheck/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

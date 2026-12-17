@@ -1,0 +1,99 @@
+{
+  "id": "backup",
+  "name": "配置备份",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "定时打包 /etc/ams 与插件配置，按天数滚动保留，卸载/回滚前先有底",
+  "capabilities": [
+    "定时打包",
+    "滚动保留",
+    "零常驻"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/backup.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/backup/run.sh",
+        "install",
+        "P_DIR={{dir}}",
+        "P_KEEP={{keep}}",
+        "P_EVERY={{every}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "dir",
+        "label": "备份目录",
+        "type": "text",
+        "default": "/var/backups/ams"
+      },
+      {
+        "key": "keep",
+        "label": "保留天数",
+        "type": "number",
+        "default": 7,
+        "min": 1,
+        "max": 90
+      },
+      {
+        "key": "every",
+        "label": "间隔（分钟）",
+        "type": "number",
+        "default": 1440,
+        "min": 60,
+        "max": 10080
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/backup/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "backup",
+      "label": "卸载备份"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "dir",
+        "label": "备份目录",
+        "type": "text"
+      },
+      {
+        "key": "keep",
+        "label": "保留天数",
+        "type": "number",
+        "min": 1,
+        "max": 90
+      },
+      {
+        "key": "every",
+        "label": "间隔（分钟）",
+        "type": "number",
+        "min": 60,
+        "max": 10080
+      }
+    ],
+    "hint": "保存后重建定时任务。",
+    "file": "{{confdir}}/plugins/backup.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/backup/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

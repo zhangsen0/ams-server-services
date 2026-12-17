@@ -1,0 +1,103 @@
+{
+  "id": "fail2ban-lite",
+  "name": "SSH 防爆破",
+  "version": "1.0.0",
+  "category": "security",
+  "description": "按 auth 日志增量统计失败登录，超阈值自动 iptables 封禁并在到期后解封",
+  "capabilities": [
+    "失败登录统计",
+    "自动封禁/解封",
+    "零常驻（定时任务）"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/fail2ban-lite.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/fail2ban-lite/run.sh",
+        "install",
+        "P_MAX={{max}}",
+        "P_WINDOW={{window}}",
+        "P_BANTIME={{bantime}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "max",
+        "label": "失败次数阈值",
+        "type": "number",
+        "default": 5,
+        "min": 1,
+        "max": 100
+      },
+      {
+        "key": "window",
+        "label": "统计窗口（分钟）",
+        "type": "number",
+        "default": 10,
+        "min": 1,
+        "max": 1440
+      },
+      {
+        "key": "bantime",
+        "label": "封禁时长（分钟）",
+        "type": "number",
+        "default": 60,
+        "min": 1,
+        "max": 43200
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/fail2ban-lite/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "fail2ban-lite",
+      "label": "卸载并解封"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "max",
+        "label": "失败次数阈值",
+        "type": "number",
+        "min": 1,
+        "max": 100
+      },
+      {
+        "key": "window",
+        "label": "统计窗口（分钟）",
+        "type": "number",
+        "min": 1,
+        "max": 1440
+      },
+      {
+        "key": "bantime",
+        "label": "封禁时长（分钟）",
+        "type": "number",
+        "min": 1,
+        "max": 43200
+      }
+    ],
+    "hint": "保存后每分钟按新阈值运行。",
+    "file": "{{confdir}}/plugins/fail2ban-lite.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/fail2ban-lite/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

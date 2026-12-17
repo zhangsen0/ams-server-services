@@ -655,10 +655,13 @@ ln -sfn "$PREFIX/bin/ams" /usr/local/bin/ams
 install -d -m 0755 "$PREFIX/plugins"
 for pdir in "$SRC"/plugins/*/; do
     pid="$(basename "$pdir")"
-    [[ -f "$pdir/plugin.json" ]] || continue
+    [[ "$pid" == .* ]] && continue
+    [[ -f "$pdir/plugin.json" || "$pid" == "_shared" ]] || continue
     install -d -m 0755 "$PREFIX/plugins/$pid"
-    install -m 0644 "$pdir/plugin.json" "$PREFIX/plugins/$pid/plugin.json"
+    cp -a "$pdir/." "$PREFIX/plugins/$pid/"
 done
+find "$PREFIX/plugins" -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod 0755 {} + 2>/dev/null || true
+find "$PREFIX/plugins" -type f -name 'plugin.json' -exec chmod 0644 {} + 2>/dev/null || true
 
 # EasyTier 管理组件常驻安装（面板里的 EasyTier 页签靠它工作；
 # 真正的 easytier-core 二进制仍按需安装：面板按钮或 ams easytier-install）

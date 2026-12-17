@@ -1,0 +1,85 @@
+{
+  "id": "swap",
+  "name": "交换文件",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "创建并启用交换文件，缓解 128M 内存机器的 OOM 风险",
+  "capabilities": [
+    "交换文件创建",
+    "开机自动挂载",
+    "容量调整"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/swap.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/swap/run.sh",
+        "install",
+        "P_SIZE={{size}}",
+        "P_PATH={{path}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "size",
+        "label": "大小（MB）",
+        "type": "number",
+        "default": 256,
+        "min": 64,
+        "max": 4096
+      },
+      {
+        "key": "path",
+        "label": "文件路径",
+        "type": "text",
+        "default": "/swapfile"
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/swap/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "swap",
+      "label": "移除交换文件"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "size",
+        "label": "大小（MB）",
+        "type": "number",
+        "default": 256,
+        "min": 64,
+        "max": 4096
+      },
+      {
+        "key": "path",
+        "label": "文件路径",
+        "type": "text",
+        "default": "/swapfile"
+      }
+    ],
+    "hint": "改大小会重建交换文件（先 swapoff）。",
+    "file": "{{confdir}}/plugins/swap.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/swap/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}

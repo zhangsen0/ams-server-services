@@ -1,0 +1,70 @@
+{
+  "id": "traffic",
+  "name": "流量统计",
+  "version": "1.0.0",
+  "category": "monitor",
+  "description": "按间隔采样 /proc/net/dev，统计累计收发流量，零常驻",
+  "capabilities": [
+    "收发流量累计",
+    "定时采样",
+    "零常驻"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/traffic.env"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/traffic/run.sh",
+        "install",
+        "P_EVERY={{every}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "every",
+        "label": "采样间隔（分钟）",
+        "type": "number",
+        "default": 5,
+        "min": 1,
+        "max": 60
+      }
+    ],
+    "hint": ""
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/traffic/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "traffic",
+      "label": "卸载统计"
+    }
+  },
+  "settings": {
+    "form": [
+      {
+        "key": "every",
+        "label": "采样间隔（分钟）",
+        "type": "number",
+        "min": 1,
+        "max": 60
+      }
+    ],
+    "file": "{{confdir}}/plugins/traffic.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/traffic/run.sh",
+        "apply"
+      ]
+    ]
+  }
+}
