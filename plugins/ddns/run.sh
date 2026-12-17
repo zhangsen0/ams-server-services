@@ -59,14 +59,15 @@ case "${1:-}" in
     env_save "$ENVF" P_TOKEN "$(kv token)" P_ZONE "$(kv zone)" P_RECORD "$(kv record)" \
       P_TYPE "$(kv type A)" P_TTL "$(kv ttl 120)" P_EVERY "$every"
     require_cfg
-    do_tick || warn "首次同步失败，定时任务仍会每 ${every} 分钟重试"
-    timer_install ddns "$every" "$DIR/run.sh" tick ;;
+    timer_install ddns "$every" "$DIR/run.sh" tick
+    # 子 shell 里跑 tick：Cloudflare 临时失败不会连累安装，定时任务已经就位
+    ( do_tick ) || warn "首次同步失败（定时任务已保留，每 ${every} 分钟重试）" ;;
   apply)
     every=$(env_get "$ENVF" P_EVERY 5)
     [ -n "$every" ] || every=5
     require_cfg
     timer_install ddns "$every" "$DIR/run.sh" tick
-    do_tick || warn "首次同步失败，定时任务仍会每 ${every} 分钟重试" ;;
+    ( do_tick ) || warn "首次同步失败（定时任务已保留，每 ${every} 分钟重试）" ;;
   tick) do_tick ;;
   status)
     say "记录：$(env_get "$ENVF" P_RECORD 未配置)（$(env_get "$ENVF" P_TYPE A)）"
