@@ -1839,10 +1839,12 @@ class Handler(BaseHTTPRequestHandler):
             "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
             "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
         )
-        self.send_header("Cache-Control", "no-store")
-        if extra:
-            for key, val in extra.items():
-                self.send_header(key, val)
+        # extra 里显式给了 Cache-Control 就以它为准，避免同一响应出现两个头
+        extra = extra or {}
+        if "Cache-Control" not in extra:
+            self.send_header("Cache-Control", "no-store")
+        for key, val in extra.items():
+            self.send_header(key, val)
         self.end_headers()
 
     def send_bytes(self, code, body, ctype="text/plain; charset=utf-8", extra=None):
