@@ -30,13 +30,14 @@ AMS_SOURCE_OFFLINE_DIR='/opt/ams/vendor/bin'
 ```json
 [
   {"key": "default", "type": "select", "label": "默认源", "default": "upstream",
-   "options": [{"value": "upstream", "label": "官方上游（GitHub）"},
-               {"value": "custom", "label": "自定义源（公开 HTTP 目录）"},
-               {"value": "offline", "label": "离线（本机目录）"}]},
-  {"key": "custom", "type": "text", "label": "自定义源地址",
+   "options": [{"value": "upstream", "label": "官方上游"},
+               {"value": "custom", "label": "自定义源"},
+               {"value": "offline", "label": "离线"}],
+   "hint": "仅公开仓库"},
+  {"key": "custom", "type": "text", "label": "地址",
    "placeholder": "https://example.com/bins",
    "show_if": {"key": "default", "in": ["custom"]}},
-  {"key": "offline", "type": "text", "label": "离线目录",
+  {"key": "offline", "type": "text", "label": "目录",
    "placeholder": "/opt/ams/vendor/bin",
    "show_if": {"key": "default", "in": ["offline"]}}
 ]

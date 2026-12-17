@@ -809,17 +809,15 @@ def _confirm_of(value):
 SOURCES_FORM = [
     {"key": "default", "type": "select", "label": "默认源", "default": "upstream",
      "options": [
-         {"value": "upstream", "label": "官方上游（GitHub）"},
-         {"value": "custom", "label": "自定义源（公开 HTTP 目录）"},
-         {"value": "offline", "label": "离线（本机目录）"},
-     ]},
-    {"key": "custom", "type": "text", "label": "自定义源地址",
+         {"value": "upstream", "label": "官方上游"},
+         {"value": "custom", "label": "自定义源"},
+         {"value": "offline", "label": "离线"},
+     ], "hint": "仅公开仓库"},
+    {"key": "custom", "type": "text", "label": "地址",
      "placeholder": "https://example.com/bins",
-     "hint": "公开仓库 / 任意 HTTP 目录，文件用 binaries.tsv 里的 mirror_name",
      "show_if": {"key": "default", "in": ["custom"]}},
-    {"key": "offline", "type": "text", "label": "离线目录",
+    {"key": "offline", "type": "text", "label": "目录",
      "placeholder": "/opt/ams/vendor/bin",
-     "hint": "只读本机，全程不联网",
      "show_if": {"key": "default", "in": ["offline"]}},
 ]
 
@@ -941,8 +939,7 @@ def _source_field(man):
         return []
     default = st["default"] if st["default"] in allowed else opts[0]["value"]
     return [{"key": "source", "type": "select", "label": "内核源", "default": default,
-             "options": opts,
-             "hint": "默认官方上游；自定义/离线源见 设置 → 内核源（仅公开仓库）"}]
+             "options": opts}]
 
 
 def _form_of(man, mans):
@@ -2282,7 +2279,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   </div>
   <div class="card">
     <h3>内核源</h3>
-    <p class="small muted">安装插件时下载 xray / sing-box / cloudflared / EasyTier 的来源。<b>面板只支持公开仓库</b>：上游=官方 GitHub，自定义=自己的公开 release 或镜像目录，离线=本机目录。</p>
+    <p class="small muted">安装插件时下载内核的来源，仅公开仓库。</p>
     <div id="srcForm"></div>
     <button class="primary" id="saveSources">保存</button>
     <div class="small muted" id="srcHint"></div>
@@ -2667,9 +2664,7 @@ function fillSources(st){
   const vals={default:st.default||"upstream",custom:pick("custom").base||"",offline:pick("offline").base||""};
   SRC_CTL=renderForm($("#srcForm"), st.form||[], vals, {onChange:v=>{
     const it=items.find(x=>x.id===v.default)||{};
-    $("#srcHint").textContent = v.default==="upstream"
-      ? "官方上游：argosbx / EasyTier 的 GitHub release，无需配置。"
-      : (it.ready ? "当前源就绪：" + (it.detail||"") : "当前源尚未配置，安装插件前请先填地址/目录。");
+    $("#srcHint").textContent = it.ready ? "" : "未配置，安装前请先填写。";
   }});
 }
 $("#saveSources").onclick=async()=>{
