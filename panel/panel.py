@@ -702,18 +702,17 @@ def argo_state():
 
 
 def warp_state():
-    conf = read_conf()
-    mode = (conf.get("AMS_WARP") or "").strip()
-    in_conf = False
-    for fname in ("xr.json", "sb.json"):
-        if '"warp' in read_text(os.path.join(AGS_HOME, fname)):
-            in_conf = True
-            break
-    installed = bool(mode or in_conf)
+    """WARP 是否启用只认 /etc/ams/nodes.env 的 AMS_WARP（ams apply --warp 写入）。
+
+    注意：argosbx 生成的 xr.json / sb.json 里总带一个 warp-out 出站模板，
+    以前用「配置里出现 warp 字样」判断会把没装 WARP 的机器误报成已安装。
+    """
+    mode = (read_conf().get("AMS_WARP") or "").strip()
+    installed = bool(mode)
     return {
         "installed": installed,
         "running": installed,
-        "summary": ("模式 %s" % mode) if mode else ("节点配置中存在 WARP 出站" if in_conf else "未启用"),
+        "summary": ("模式 %s" % mode) if mode else "未启用",
         "rss_kb": 0,
         "services": [],
     }
@@ -2312,11 +2311,32 @@ async function loadNodes(){
       ["Base64 订阅",d.subs.base64,true],
     ];
     $("#subBox").innerHTML=subs.map(([n,u,ok])=>`<div class="linkbox"><span class="small" style="width:110px">${esc(n)}</span><input readonly value="${esc(u)}" ${ok?"":"disabled"}><button class="mini" data-copy="${esc(u)}">复制</button></div>`).join("");
-    $("#subBox").querySelectorAll("button[data-copy]").forEach(b=>b.onclick=()=>copy(b.dataset.copy));
+    $("#subBox").querySelectorAll("button[data-copy]").forEach(b=>b.onclick=()=>copy(b.dataset.copy,b));
+  $("#subBox").querySelectorAll("input").forEach(i=>i.onclick=()=>i.select());
     $("#linksBox").textContent=d.links.length?d.links.join("\n"):"尚未生成节点链接";
   }catch(e){toast("节点读取失败："+e.message);}
 }
-function copy(text){navigator.clipboard?.writeText(text).then(()=>toast("已复制")).catch(()=>toast("复制失败，请手动选择"));}
+async function copy(text,btn){
+  // 面板常跑在 http://host:port（非安全上下文），navigator.clipboard 不可用，必须有回退
+  if(window.isSecureContext&&navigator.clipboard&&navigator.clipboard.writeText){
+    try{await navigator.clipboard.writeText(text);toast("已复制");return;}catch(e){}
+  }
+  const ta=document.createElement("textarea");
+  ta.value=text;ta.setAttribute("readonly","");
+  ta.style.cssText="position:fixed;top:-1000px;left:-1000px;opacity:0";
+  document.body.appendChild(ta);
+  ta.focus();ta.select();
+  if(ta.setSelectionRange)ta.setSelectionRange(0,text.length);
+  let ok=false;
+  try{ok=document.execCommand("copy");}catch(e){ok=false;}
+  document.body.removeChild(ta);
+  if(ok){toast("已复制");return;}
+  // 兜底：选中同一行的输入框，让用户自己按 Ctrl+C
+  const row=btn&&btn.closest(".linkbox");
+  const inp=row&&row.querySelector("input");
+  if(inp){inp.focus();inp.select();toast("请按 Ctrl+C 复制（已为你选中）");}
+  else toast("复制失败，请手动选择文本");
+}
 async function loadLogs(){
   const name=$("#logName").value,lines=$("#logLines").value;
   if(!name){$("#logBox").textContent="请选择服务";return;}
@@ -2481,7 +2501,8 @@ async function loadRelayConfig(){
   const tpl=d.templates||[];
   $("#etTemplates").innerHTML=tpl.length?tpl.map(t=>`<div class="linkbox"><span class="small" style="width:190px">${esc(t.label)}</span><input readonly value="${esc(t.cmd)}"><button class="mini" data-tpl="${esc(t.cmd)}">复制</button></div>`).join(""):
     `<span class="small muted">先填写「对外域名」或「对外 IP」并保存，才能生成接入模板。</span>`;
-  $("#etTemplates").querySelectorAll("button[data-tpl]").forEach(b=>b.onclick=()=>copy(b.dataset.tpl));
+  $("#etTemplates").querySelectorAll("button[data-tpl]").forEach(b=>b.onclick=()=>copy(b.dataset.tpl,b));
+  $("#etTemplates").querySelectorAll("input").forEach(i=>i.onclick=()=>i.select());
 }
 async function relayAction(doit){
   if(doit!=="start"&&!confirm(`确定 ${doit} EasyTier 中继？组网会短暂中断。`))return;
