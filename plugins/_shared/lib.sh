@@ -27,19 +27,23 @@ has_systemd() { have systemctl && [ -d /run/systemd/system ]; }
 env_file() { printf '%s/%s.env' "$PDIR" "$1"; }
 
 # 从 KEY=VALUE 参数里取键值（缺失给默认值）
+# 面板传 P_<KEY>=值，脚本里用 kv <key> 读；同时设置 KV_P_KEY 与 KV_KEY。
+# 用 printf -v 赋值（不用 eval / compgen），值含空格、引号、& 时不会串值。
 kv_parse() { while [ "$#" -gt 0 ]; do
     case "$1" in
-      *=*) eval "KV_${1%%=*}=\"\${1#*=}\"" ;;
+      *=*) _k=${1%%=*}; _k=${_k^^}; _v=${1#*=}
+           case "$_k" in
+             ""|*[!A-Za-z0-9_]*) ;;
+             *) printf -v "KV_$_k" '%s' "$_v"
+                case "$_k" in P_*) printf -v "KV_${_k#P_}" '%s' "$_v" ;; esac ;;
+           esac ;;
     esac
     shift
-  done
-  # 面板传的是 P_<KEY>=值，脚本里用 kv <key> 读取，这里顺手展开
-  local _v
-  for _k in $(compgen -v | grep '^KV_P_' || true); do
-    _v=${!_k}
-    eval "KV_${_k#KV_P_}=\$_v"
   done; }
-kv() { local n="KV_$1"; eval "printf '%s' \"\${$n-${2-}}\""; }
+kv() { local n d=${2-} v
+  n="KV_${1^^}"   # kv token / kv token 都映射到 KV_TOKEN
+  v=${!n-}
+  if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "$d"; fi; }
 
 # 读 env 文件里的键（子 shell source，不污染当前环境）
 env_get() {

@@ -158,6 +158,10 @@ AMS_DRY_RUN=0 bash -c '. "$1"; env_save "$2" P_A "x y" P_B "it'"'"'s ok"; env_ge
     && echo "ok   插件 env 单引号转义" || bad "env 单引号转义"
 [[ "$(stat -c '%a' "$TMPENV")" == "600" ]] && echo "ok   插件 env 权限 600" || bad "env 权限 $(stat -c '%a' "$TMPENV")"
 
+# kv_parse：面板传 P_<KEY>=值，脚本用 kv <key> 必须读到同一个值（大小写不敏感）
+KVOUT=$(bash -c '. "$1"; kv_parse "P_TOKEN=a b&c" "P_Zone=zzz" "P_EVERY=7"; printf "%s|%s|%s" "$(kv token)" "$(kv zone)" "$(kv every 5)"'     _ "$SRC/plugins/_shared/lib.sh" 2>&1)
+[[ "$KVOUT" == "a b&c|zzz|7" ]] && echo "ok   kv_parse 键值大小写 + 特殊字符" || bad "kv_parse：$KVOUT"
+
 if (( fail )); then
     echo "---- 失败 ----"
     exit 1
