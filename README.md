@@ -64,6 +64,7 @@ bash install.sh --auto --panel-port 26220 --public-host us-lax01.altare.global
 - 依赖全自动：缺 `curl/python3/openssl/tar/gzip` 及 `coreutils/util-linux/procps` 等命令时，按缺失项精确补对应包（apt / apk / dnf / yum），装完复验。
 - `--public-host` 只在打印地址/订阅时使用，NAT 或端口映射机器必填（否则退回探测到的出口公网 IP）。
 - 重跑幂等：默认沿用已装配置的密码与会话密钥；要重置密码用 `--force` 或 `--panel-pass 新密码`。
+- 重装默认**不动已部署节点**（不重建配置、不改端口）；要按现有 `/etc/ams/nodes.env` 重建，显式加 `--reapply`。
 - 只装依赖：`bash install.sh --deps-only`。
 
 非交互安装（推荐先 `--dry-run` 看一眼）：

@@ -48,6 +48,7 @@ usage() {
   --panel-pass PASS     面板密码（默认随机生成 16 位十六进制）
   --public-host HOST    对外访问地址（NAT/端口映射机器填映射域名或公网 IP）
   --auto                全自动：等价 --yes，端口被占自动让位 + 启动自检
+  --reapply             按 /etc/ams/nodes.env 的现有配置重建节点（默认重装不动节点）
   --force               重装时重新生成密码与密钥（默认沿用已有凭据）
   --wait SECONDS        启动后等待面板就绪的秒数（默认 20，0=不等待）
   --deps-only           只安装依赖（curl/python3/openssl 等），不装面板与节点
@@ -273,6 +274,7 @@ ARGO_DOMAIN=""
 ARGO_TOKEN=""
 WARP_VAL=""
 YES=0
+REAPPLY=0
 DRY=0
 NO_ARGO=0
 NO_WARP=0
@@ -294,6 +296,7 @@ while [[ $# -gt 0 ]]; do
         --panel-pass) PANEL_PASS_ARG="${2:-}"; shift 2 ;;
         --public-host) PUBLIC_HOST_ARG="${2:-}"; shift 2 ;;
         --auto) AUTO=1; YES=1; INTERACTIVE=0; shift ;;
+        --reapply) REAPPLY=1; shift ;;
         --force) FORCE=1; shift ;;
         --wait) WAIT_SECS="${2:-}"; shift 2 ;;
         --deps-only) DEPS_ONLY=1; YES=1; INTERACTIVE=0; shift ;;
@@ -315,18 +318,27 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# 已有配置时沿用节点、端口、UUID、Argo/WARP（除非命令行显式覆盖）
+# 已有配置时沿用凭据类参数（UUID/Argo/WARP），但**不自动重新部署节点**：
+# 重装只更新程序与面板，避免把在线节点配置、端口重建一遍（端口被自身进程占用还会被自动顶到下一个）。
+# 需要按旧配置重建时显式加 --reapply。
 CONF_FILE="${AMS_NODES_CONF:-/etc/ams/nodes.env}"
 if [[ -f "$CONF_FILE" ]]; then
     set -a
     # shellcheck disable=SC1090
     . "$CONF_FILE"
     set +a
-    PROTOCOLS="${PROTOCOLS:-${AMS_PROTOCOLS:-}}"
-    if [[ -z "$PORT_LIST" && ${#PORT_MAP[@]} -eq 0 ]]; then
-        for item in ${AMS_PORTS:-}; do
-            [[ "$item" == *=* ]] && PORT_MAP["${item%%=*}"]="${item#*=}"
-        done
+    EXIST_PROTOCOLS="${AMS_PROTOCOLS:-}"
+    EXIST_PORTS="${AMS_PORTS:-}"
+    if (( REAPPLY )) && [[ -z "$PROTOCOLS" ]]; then
+        PROTOCOLS="$EXIST_PROTOCOLS"
+        if [[ -z "$PORT_LIST" && ${#PORT_MAP[@]} -eq 0 ]]; then
+            for item in ${EXIST_PORTS:-}; do
+                [[ "$item" == *=* ]] && PORT_MAP["${item%%=*}"]="${item#*=}"
+            done
+        fi
+        log "按 --reapply 使用现有节点配置重建：${PROTOCOLS:-无}"
+    elif [[ -z "$PROTOCOLS" && -n "$EXIST_PROTOCOLS" ]]; then
+        log "检测到已部署节点（${EXIST_PROTOCOLS}），本次不重建；需要重建请加 --reapply"
     fi
     NAME_PREFIX="${NAME_PREFIX:-${AMS_NAME:-}}"
     UUID_ARG="${UUID_ARG:-${AMS_UUID:-}}"
@@ -489,7 +501,7 @@ fi
 # 占用检查：默认只提示（可能是本机旧进程，apply 前会清理）；--auto 自动让位
 for k in "${SEL_KEYS[@]}"; do
     port_free "${FINAL_PORT[$k]}" && continue
-    if (( AUTO )); then
+    if (( AUTO && REAPPLY == 0 )); then
         np="$(pick_free_port "$((FINAL_PORT[$k] + 1))" 50 "${FINAL_PORT[*]:-}")" \
             || die "端口 ${FINAL_PORT[$k]}（$k）被占用，且未找到可用替代端口"
         warn "端口 ${FINAL_PORT[$k]}（$k）被占用，自动改用 $np"
