@@ -9,7 +9,7 @@ do_apply() {
   local rules
   rules=$(env_get "$ENVF" P_RULES)
   is_dry && { say "[dry-run] 重建 NAT 转发规则：$rules"; return 0; }
-  have iptables || die "缺少 iptables"
+  have iptables || pkg_install iptables || die "缺少 iptables 且安装失败"
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || warn "开启 ip_forward 失败"
   grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.d/99-ams-bbr.conf 2>/dev/null || \
     printf 'net.ipv4.ip_forward=1\n' >/etc/sysctl.d/99-ams-portfwd.conf

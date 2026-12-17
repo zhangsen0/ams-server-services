@@ -111,6 +111,10 @@ svc_start() { # name logfile cmd...
     say "$name 已在运行（PID $(svc_pid "$name")）"
     return 0
   fi
+  if [ "$#" -eq 0 ]; then
+    warn "没有 systemd 单元且未提供启动命令，无法启动 $name"
+    return 0
+  fi
   if is_dry; then say "[dry-run] 后台启动：$*"; return 0; fi
   nohup "$@" >>"$log" 2>&1 &
   echo $! >"$STATE/$name.pid"
@@ -136,7 +140,7 @@ svc_stop() {
 svc_restart() { # name logfile cmd...
   local name=$1; shift
   svc_stop "$name" >/dev/null 2>&1 || true
-  svc_start "$@"
+  svc_start "$name" "$@"
 }
 
 svc_state() {

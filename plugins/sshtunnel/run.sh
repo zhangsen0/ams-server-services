@@ -15,7 +15,7 @@ do_apply() {
   lport=$(env_get "$ENVF" P_LPORT)
   key=$(env_get "$ENVF" P_KEY)
   [ -n "$remote" ] && [ -n "$rport" ] && [ -n "$lport" ] || die "缺少 remote/rport/lport"
-  have ssh || die "缺少 ssh 客户端"
+  have ssh || pkg_install openssh-client || die "缺少 ssh 客户端且安装失败"
   local args=(-N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3
               -o StrictHostKeyChecking=accept-new -R "127.0.0.1:$rport:127.0.0.1:$lport")
   [ -n "$key" ] && args+=(-i "$key")

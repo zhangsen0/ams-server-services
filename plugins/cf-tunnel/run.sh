@@ -22,9 +22,19 @@ dl_bin() {
   [ -x "$BIN" ] && return 0
   local a; a=$(pick_arch) || die "不支持的架构：$(uname -m)"
   local url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$a"
-  say "下载 cloudflared：$url"
-  if is_dry; then say "[dry-run] 下载"; return 0; fi
+  if is_dry; then say "[dry-run] 取 cloudflared（优先内核源，回退 GitHub）"; return 0; fi
   mkdir -p "$(dirname "$BIN")"
+  # 1) 先跟着内核源（custom / offline 可用；upstream 会自动跳过）
+  local ams="$PREFIX/bin/ams" ags="${AGS_HOME:-${AMS_HOME:-$HOME/agsbx}}"
+  if [ -x "$ams" ]; then
+    "$ams" bins stage --only agsbx --require cloudflared >/dev/null 2>&1 || true
+    if [ -x "$ags/cloudflared" ]; then
+      install -m 0755 "$ags/cloudflared" "$BIN"
+      say "cloudflared 取自内核源：$ags/cloudflared"
+      return 0
+    fi
+  fi
+  say "下载 cloudflared：$url"
   if have curl; then
     curl -fsSL --retry 3 -o "$BIN.tmp" "$url" || die "下载失败（检查网络或代理）"
   elif have wget; then

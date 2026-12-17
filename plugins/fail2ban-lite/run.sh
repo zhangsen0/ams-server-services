@@ -8,6 +8,7 @@ ENVF=$(env_file "$ID")
 do_run_tick() {
   have python3 || die "需要 python3"
   is_dry && { say "[dry-run] fail2ban-lite tick"; return 0; }
+  have iptables || pkg_install iptables || warn "缺少 iptables，封禁将不生效"
   mkdir -p "$STATE"
   python3 "$DIR/tick.py" "$ENVF" "$STATE/fail2ban.json"
 }

@@ -1,4 +1,4 @@
-# 插件开发手册（AMS 1.7.1+）
+# 插件开发手册（AMS 1.7.2+）
 
 面向要给 AMS 面板加功能的人。读完能写出一个**能被面板安装、启停、改参数、看日志、卸载**的插件，
 并且知道怎么自测、怎么验收。
@@ -360,6 +360,19 @@ env_save "$ENVF" P_PORT "$port" P_TOKEN "$(kv token)"
 | `pkg_install <pkg...>` | apt 装包（dry-run 只打印） |
 | `public_ip` / `mem_used_pct` / `disk_used_pct` | 常用探测 |
 
+### 10.1 依赖从哪来
+
+插件需要的资源分三类，别混用：
+
+| 类型 | 例子 | 怎么拿 |
+|---|---|---|
+| 自己下载的常驻二进制 | cloudflared | **先** `"$PREFIX/bin/ams" bins stage --only agsbx --require <id>`（跟随 `sources.env` 的默认源：custom/offline 可用），落到 `~/agsbx/<name>` 后再 copy 到自己目录；拿不到才回退官方 `releases/latest` |
+| 发行版包 | iptables / rsync / logrotate / chrony / openssh-client | `have x || pkg_install pkg`，失败再 `die`；不要假设镜像自带 |
+| 面板已有的运行时 | python3 / curl / openssl / tar | 基础依赖，`install.sh --auto` 已补齐，直接用 |
+
+`lib/binaries.tsv` 是二进制单一真源（xray / sing-box / cloudflared / easytier，各 amd64+arm64），
+资产发布在 GitHub release `bins-v1`，**不要**再往仓库里塞二进制。
+
 约定：
 
 - 配置统一存 `/etc/ams/plugins/<id>.env`，键名 `P_<KEY>`；
@@ -437,6 +450,8 @@ bash tools/smoke.sh          # 改过 panel.py 必须跑
 | 密码变成空 | `password` 字段留空即不改；前端不要预填 |
 | 卸载后重装失败 | `uninstall` 没清 env 文件，或服务名被占用 |
 | 插件互相抢端口 | 用 `requires`/`conflicts` 表达，别在脚本里猜 |
+| 离线/自定义源装 cf-tunnel 失败 | 旧版直接 curl GitHub；现在先走 `ams bins stage --require cloudflared` |
+| `svc_start` 启动后没进程 | 无 systemd 时必须显式传启动命令：`svc_start <name> <log> <cmd...>` |
 
 ---
 
