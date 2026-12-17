@@ -643,6 +643,7 @@ install -m 0755 "$SRC/bin/ams" "$PREFIX/bin/ams"
 install -m 0644 "$SRC/lib/protocols.tsv" "$PREFIX/lib/protocols.tsv"
 install -m 0644 "$SRC/lib/easytier-install.sh" "$PREFIX/lib/easytier-install.sh"
 install -m 0644 "$SRC/lib/binaries.tsv" "$PREFIX/lib/binaries.tsv"
+rm -f "$PREFIX/lib/gh_fetch.sh"   # 1.6.0 起只支持公开仓库，清掉旧版遗留
 install -m 0644 "$SRC/panel/panel.py" "$PREFIX/panel/panel.py"
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"
 install -m 0644 "$SRC/VERSION" "$PREFIX/VERSION"
