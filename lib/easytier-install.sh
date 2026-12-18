@@ -35,6 +35,9 @@ n.setdefault("network_name", "default")
 n.setdefault("network_secret", "")
 n.setdefault("relay_network_whitelist", "*")
 n["rpc_portal"] = "127.0.0.1:%d" % rpc
+# lo 出向被 SNAT 的云主机（腾讯云）必须放行本机私网段，否则 cli RPC 全是超时
+n.setdefault("rpc_portal_whitelist",
+             "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
 n.setdefault("extra_args", [])
 conf.setdefault("public_domain", "")
 if pub:

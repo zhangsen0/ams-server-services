@@ -12,6 +12,7 @@ else
           --relay-network-whitelist "*"
           --hostname ams-relay-01
           --machine-id ams-relay-01
-          --rpc-portal "127.0.0.1:${ET_RPC_PORT:-15888}")
+          --rpc-portal "127.0.0.1:${ET_RPC_PORT:-15888}"
+          --rpc-portal-whitelist "${ET_RPC_PORTAL_WHITELIST:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}")
 fi
 exec "$ET/bin/easytier-core" "${ARGS[@]}"

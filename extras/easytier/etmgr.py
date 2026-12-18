@@ -128,7 +128,9 @@ DEFAULT_CONF = {
         "ipv6_public_addr_auto": False,
         "ipv6_public_addr_prefix": "",
         "rpc_portal": os.environ.get("ET_RPC_PORTAL", "127.0.0.1:15888"),
-        "rpc_portal_whitelist": "",
+        # 云厂商常把 lo 出向 SNAT 成本机私网 IP（腾讯云 POSTROUTING -d 127.0.0.1/32 -j MASQUERADE），
+        # 只放 127.0.0.0/8 会导致 easytier-cli RPC 被拒；RPC 仍只监听 127.0.0.1，放开私网段无额外暴露。
+        "rpc_portal_whitelist": "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
         "extra_args": [],
         # 非空时直接用官方 TOML 配置（优先于上面的表单参数）
         "config_toml": "",
