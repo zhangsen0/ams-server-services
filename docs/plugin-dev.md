@@ -519,3 +519,15 @@ bash tools/smoke.sh          # 改过 panel.py 必须跑
 | `plugins/fail2ban-lite` | 定时任务 + Python `tick.py` + 封禁状态机 |
 | `plugins/cf-tunnel` | 下载二进制、systemd/nohup 双路径、密码型参数、外部 API 调用 |
 | `plugins/_template` | 可直接复制的骨架（`plugin.json` + `run.sh`） |
+
+## 8.2 隧道节点（ws/CDN 域名）
+
+服务器 IP 被墙时，用 Cloudflare 隧道把节点暴露到一个域名：`ams apply --cdnym ws.example.com`
+（面板「节点 → 参数 → ws/CDN 回源域名」同义）。
+
+- `cdnym` 传给 argosbx 作 CDN Host；`ams` 在部署完成后调用 `lib/subtunnel.py`
+  给所有 ws/xhttp 且无 TLS 的节点补一份隧道版：
+  客户端地址换成该域名、端口 443、开 TLS、SNI/Host 也指向域名。
+- 三个订阅文件同时更新：`jhsub.txt`（分享链接）、`clmi.yaml`（Clash）、`sbox.json`（sing-box）；
+  隧道节点名/tag 统一带 `-cdn` 后缀，重跑先清后建，幂等。
+- 隧道侧配置：`cf-tunnel` 插件的 ingress 把该域名指向本地原端口（如 `wsnode.example.com → http://127.0.0.1:29404`）。

@@ -498,6 +498,15 @@ cmd_apply() {
         log "部署未成功，退出码 $rc"
         exit "$rc"
     fi
+    # 配了 ws/CDN 域名时，给 ws 类节点补一份「隧道版」：客户端地址 = 域名:443 + TLS，
+    # CF 边缘回源到本机原端口，服务器 IP 被墙也能连。
+    if [[ -n "$cdnym" ]]; then
+        if python3 "$PREFIX/lib/subtunnel.py" "$AGS_HOME" "$cdnym"; then
+            log "隧道节点已注入（$cdnym）"
+        else
+            warn "隧道节点注入失败（不影响原有节点）"
+        fi
+    fi
     log "部署完成。节点："
     cmd_nodes
 }
