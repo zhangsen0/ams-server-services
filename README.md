@@ -9,7 +9,7 @@
 128M 小鸡建议只开 2 个协议（vlpt + hypt ≈ 93MB）
 ```
 
-当前版本 `1.7.10`。
+当前版本 `1.8.0`。
 
 ---
 
@@ -133,7 +133,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-内置 20 个插件（`plugins/_template` 是模板，不加载）：
+内置 21 个插件（`plugins/_template` 是模板，不加载）：
 
 | 插件 | 说明 | 常驻 |
 |---|---|---|
@@ -157,6 +157,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 | `logrotate` | 日志轮转 | 无 |
 | `timesync` | NTP 时间同步 | 无 |
 | `hosts` | /etc/hosts 自定义段 | 无 |
+| `openclaw-node` | OpenClaw 无头执行节点（system.run，面板配置 Gateway/Token/显示名） | 有 |
 
 清单关键字段：
 

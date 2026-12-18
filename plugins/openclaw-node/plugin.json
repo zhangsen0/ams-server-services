@@ -1,0 +1,194 @@
+{
+  "id": "openclaw-node",
+  "name": "OpenClaw 执行节点",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "把本机注册为 OpenClaw Gateway 的无头执行节点（system.run），面板可配置网关地址、Token、显示名并启停",
+  "capabilities": [
+    "远程命令执行（system.run / system.which）",
+    "Gateway 地址、Token、显示名页面配置",
+    "systemd 开机自启与进程守护",
+    "节点日志面板查看"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "kind": "generic",
+    "files": [
+      "{{confdir}}/plugins/openclaw-node.env"
+    ],
+    "services": [
+      "openclaw-node"
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "hint": "缺少 Node 24+ 时自动安装（CentOS 7 使用 glibc-217 构建，npm 走国内镜像）；安装后需在 Gateway 执行 devices approve 与 nodes approve",
+    "form": [
+      {
+        "key": "gateway_host",
+        "type": "text",
+        "label": "Gateway 地址",
+        "required": true,
+        "placeholder": "openclaw.example.com",
+        "pattern": "^[A-Za-z0-9._-]+$"
+      },
+      {
+        "key": "gateway_port",
+        "type": "number",
+        "label": "Gateway 端口",
+        "default": 443,
+        "min": 1,
+        "max": 65535,
+        "required": true
+      },
+      {
+        "key": "gateway_tls",
+        "type": "select",
+        "label": "传输方式",
+        "default": "tls",
+        "options": [
+          {
+            "value": "tls",
+            "label": "wss（TLS，公网推荐）"
+          },
+          {
+            "value": "plain",
+            "label": "ws（明文，仅内网或 SSH 隧道）"
+          }
+        ]
+      },
+      {
+        "key": "gateway_token",
+        "type": "password",
+        "label": "Gateway Token",
+        "required": true
+      },
+      {
+        "key": "display_name",
+        "type": "text",
+        "label": "节点显示名",
+        "placeholder": "留空使用主机名"
+      },
+      {
+        "key": "registry",
+        "type": "text",
+        "label": "npm 镜像源",
+        "default": "https://registry.npmmirror.com",
+        "placeholder": "https://registry.npmmirror.com"
+      }
+    ],
+    "cmd": [
+      [
+        "{{prefix}}/plugins/openclaw-node/run.sh",
+        "install",
+        "P_GATEWAY_HOST={{gateway_host}}",
+        "P_GATEWAY_PORT={{gateway_port}}",
+        "P_GATEWAY_TLS={{gateway_tls}}",
+        "P_GATEWAY_TOKEN={{gateway_token}}",
+        "P_DISPLAY_NAME={{display_name}}",
+        "P_REGISTRY={{registry}}"
+      ]
+    ]
+  },
+  "settings": {
+    "file": "{{confdir}}/plugins/openclaw-node.env",
+    "hint": "保存后按新参数重启节点；Token 留空表示不修改",
+    "form": [
+      {
+        "key": "gateway_host",
+        "type": "text",
+        "label": "Gateway 地址",
+        "required": true,
+        "placeholder": "openclaw.example.com",
+        "pattern": "^[A-Za-z0-9._-]+$"
+      },
+      {
+        "key": "gateway_port",
+        "type": "number",
+        "label": "Gateway 端口",
+        "default": 443,
+        "min": 1,
+        "max": 65535,
+        "required": true
+      },
+      {
+        "key": "gateway_tls",
+        "type": "select",
+        "label": "传输方式",
+        "default": "tls",
+        "options": [
+          {
+            "value": "tls",
+            "label": "wss（TLS，公网推荐）"
+          },
+          {
+            "value": "plain",
+            "label": "ws（明文，仅内网或 SSH 隧道）"
+          }
+        ]
+      },
+      {
+        "key": "gateway_token",
+        "type": "password",
+        "label": "Gateway Token（留空不修改）"
+      },
+      {
+        "key": "display_name",
+        "type": "text",
+        "label": "节点显示名",
+        "placeholder": "留空使用主机名"
+      }
+    ],
+    "reload": [
+      [
+        "{{prefix}}/plugins/openclaw-node/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "actions": {
+    "start": [
+      [
+        "{{prefix}}/plugins/openclaw-node/run.sh",
+        "start"
+      ]
+    ],
+    "stop": [
+      [
+        "{{prefix}}/plugins/openclaw-node/run.sh",
+        "stop"
+      ]
+    ],
+    "restart": [
+      [
+        "{{prefix}}/plugins/openclaw-node/run.sh",
+        "restart"
+      ]
+    ],
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/openclaw-node/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "openclaw-node",
+      "label": "卸载 OpenClaw 节点"
+    }
+  },
+  "logs": [
+    {
+      "label": "openclaw-node.log",
+      "path": "{{logdir}}/openclaw-node.log"
+    }
+  ],
+  "services": [
+    {
+      "name": "openclaw-node",
+      "label": "OpenClaw 执行节点",
+      "unit": "openclaw-node",
+      "match": "openclaw node run"
+    }
+  ]
+}

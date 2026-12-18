@@ -121,7 +121,9 @@ api_get() { curl -s -m 8 -b "$JAR" "$BASE$1"; }
 caps_n=$(api_get /api/plugins | json "[len(p.get('capabilities') or []) for p in d['items'] if p['id']=='cf-tunnel'][0]")
 [[ "${caps_n:-0}" -ge 3 ]] && echo "ok   cf-tunnel capabilities=$caps_n" || { echo "FAIL cf-tunnel capabilities=$caps_n"; fail=1; }
 extra=$(api_get /api/plugins | json "sum(1 for p in d['items'] if not p.get('capabilities'))")
-[[ "$extra" == "0" ]] && echo "ok   20 个插件全部声明 capabilities" || { echo "FAIL $extra 个插件缺 capabilities"; fail=1; }
+[[ "$extra" == "0" ]] && echo "ok   21 个插件全部声明 capabilities" || { echo "FAIL $extra 个插件缺 capabilities"; fail=1; }
+# 依赖强校验：临时移走 nodes.env，模拟「未安装 nodes」；验完恢复供后续节点参数测试使用
+mv "$TMP/conf/nodes.env" "$TMP/conf/nodes.env.dep"
 blocked=$(api_get /api/plugins | json "[p.get('blocked','') for p in d['items'] if p['id']=='argo'][0]")
 [[ -n "$blocked" ]] && echo "ok   requires 未满足时 argo 被标记：$blocked" || { echo "FAIL argo 未被 requires 阻塞"; fail=1; }
 
@@ -131,6 +133,7 @@ if [[ "$code" == "400" ]] && grep -q "需要先安装" "$TMP/body"; then
 else
     echo "FAIL 安装 argo 未按依赖拒绝（$code）$(head -c 160 "$TMP/body")"; fail=1
 fi
+mv "$TMP/conf/nodes.env.dep" "$TMP/conf/nodes.env"
 code=$(post_api /api/plugin/install '{"name":"nope","values":{}}')
 [[ "$code" == "400" ]] && echo "ok   未知插件安装被拒（400）" || { echo "FAIL 未知插件未拒（$code）"; fail=1; }
 

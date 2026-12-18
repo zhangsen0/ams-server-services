@@ -417,7 +417,7 @@ if (( INTERACTIVE )); then
     echo
     echo "可部署节点："
     i=1
-    for k in "${ALL_KEYS[@]}"; do
+    for k in ${ALL_KEYS[@]+"${ALL_KEYS[@]}"}; do
         mark=""
         [[ "$(awk -F'\t' -v k="$k" '$1==k {print $6}' "$TABLE")" == "1" ]] && mark="（推荐）"
         printf '  %2d) %-32s 端口 %s%s\n' "$i" "$(label_of "$k")" "$(default_port_of "$k")" "$mark"
@@ -428,7 +428,7 @@ if (( INTERACTIVE )); then
     if [[ -n "${sel// /}" ]]; then
         PROTOCOLS=""
         IFS=', ' read -r -a picks <<<"$sel"
-        for p in "${picks[@]}"; do
+        for p in ${picks[@]+"${picks[@]}"}; do
             if [[ "$p" =~ ^[0-9]+$ ]] && (( p >= 1 && p <= ${#ALL_KEYS[@]} )); then
                 PROTOCOLS+="${ALL_KEYS[$((p-1))]} "
             elif key_exists "$p"; then
@@ -500,14 +500,14 @@ done
 if [[ -n "$PORT_LIST" ]]; then
     IFS=', ' read -r -a plist <<<"$PORT_LIST"
     (( ${#plist[@]} == ${#SEL_KEYS[@]} )) || die "--ports 数量（${#plist[@]}）与节点数量（${#SEL_KEYS[@]}）不一致"
-    for i in "${!SEL_KEYS[@]}"; do PORT_MAP["${SEL_KEYS[$i]}"]="${plist[$i]}"; done
+    for i in ${!SEL_KEYS[@]+"${!SEL_KEYS[@]}"}; do PORT_MAP["${SEL_KEYS[$i]}"]="${plist[$i]}"; done
 fi
 
 declare -A FINAL_PORT=()
 if (( INTERACTIVE )); then
     echo
     echo "端口配置（直接回车用默认值）："
-    for k in "${SEL_KEYS[@]}"; do
+    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
         def="${PORT_MAP[$k]:-$(default_port_of "$k")}"
         while :; do
             read -r -p "  $(label_of "$k") [$k] 端口（默认 $def）：" p || true
@@ -521,7 +521,7 @@ if (( INTERACTIVE )); then
     done
 else
     declare -A used=()
-    for k in "${SEL_KEYS[@]}"; do
+    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
         p="${PORT_MAP[$k]:-$(default_port_of "$k")}"
         valid_port "$p" || die "协议 $k 端口无效：$p"
         [[ -n "${used[$p]:-}" ]] && die "端口 $p 重复（${used[$p]} 与 $k）"
@@ -531,7 +531,7 @@ else
 fi
 
 # 占用检查：默认只提示（可能是本机旧进程，apply 前会清理）；--auto 自动让位
-for k in "${SEL_KEYS[@]}"; do
+for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
     port_free "${FINAL_PORT[$k]}" && continue
     if (( AUTO && REAPPLY == 0 )); then
         np="$(pick_free_port "$((FINAL_PORT[$k] + 1))" 50 "${FINAL_PORT[*]:-}")" \
@@ -580,7 +580,7 @@ if (( PANEL )); then
             warn "面板端口 $PANEL_PORT 当前被占用"
         fi
     fi
-    for k in "${SEL_KEYS[@]}"; do
+    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
         [[ "${FINAL_PORT[$k]}" == "$PANEL_PORT" ]] && die "面板端口与 $k 节点端口重复：$PANEL_PORT"
     done
 fi
@@ -590,7 +590,7 @@ if (( EASYTIER )); then
     valid_port "$ET_PORT" || die "中继端口无效：$ET_PORT"
     valid_port "$ETMGR_PORT" || die "etmgr 端口无效：$ETMGR_PORT"
     [[ "$ET_PORT" == "$ETMGR_PORT" ]] && die "中继端口与 etmgr 端口不能相同：$ET_PORT"
-    for k in "${SEL_KEYS[@]}"; do
+    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
         [[ "${FINAL_PORT[$k]}" == "$ET_PORT" ]] && die "中继端口与 $k 节点端口重复：$ET_PORT"
         [[ "${FINAL_PORT[$k]}" == "$ETMGR_PORT" ]] && die "etmgr 端口与 $k 节点端口重复：$ETMGR_PORT"
     done
@@ -603,7 +603,7 @@ echo "================ 安装摘要 ================"
 if (( ${#SEL_KEYS[@]} == 0 )); then
     echo "  节点: 不安装（仅面板）"
 else
-    for k in "${SEL_KEYS[@]}"; do printf '  %-32s %s\n' "$(label_of "$k")" "${FINAL_PORT[$k]}"; done
+    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do printf '  %-32s %s\n' "$(label_of "$k")" "${FINAL_PORT[$k]}"; done
 fi
 echo "  管理面板: $([[ $PANEL == 1 ]] && echo "端口 $PANEL_PORT" || echo 不安装)"
 echo "  Argo 隧道: ${ARGO_KEY:-关闭}"
@@ -684,7 +684,7 @@ fi
 if [[ -n "$PROTOCOLS" ]]; then
     APPLY=(apply --protocols "$PROTOCOLS" --uuid "$UUID_ARG")
     [[ -n "$KERNEL_SOURCE" ]] && APPLY+=(--source "$KERNEL_SOURCE")
-    for k in "${SEL_KEYS[@]}"; do APPLY+=(--port "$k=${FINAL_PORT[$k]}"); done
+    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do APPLY+=(--port "$k=${FINAL_PORT[$k]}"); done
     [[ -n "$NAME_PREFIX" ]] && APPLY+=(--name "$NAME_PREFIX")
     [[ -n "$ARGO_KEY" ]] && APPLY+=(--argo "$ARGO_KEY")
     [[ -n "$ARGO_DOMAIN" ]] && APPLY+=(--argo-domain "$ARGO_DOMAIN" --argo-token "$ARGO_TOKEN")

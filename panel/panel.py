@@ -20,7 +20,15 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socketserver
+try:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+except ImportError:  # Python 3.6（CentOS 7）没有 ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -429,10 +437,18 @@ def run(cmd, timeout=6, cwd=None):
     # 面板可能从已删除的目录启动（升级时 /opt/src/ams.old 被 rm），
     # 子进程继承坏 cwd 会报 getcwd: cannot access parent directories，统一落到 /
     try:
-        return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout,
-            cwd=cwd or "/", errors="replace"
-        )
+        try:
+            return subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout,
+                cwd=cwd or "/", errors="replace"
+            )
+        except TypeError:
+            # Python 3.6 不支持 capture_output / text
+            return subprocess.run(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                universal_newlines=True, encoding="utf-8", errors="replace",
+                timeout=timeout, cwd=cwd or "/"
+            )
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
 
