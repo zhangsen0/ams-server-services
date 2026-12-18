@@ -1005,6 +1005,7 @@ def _apply_settings_values(conf, form):
         "argo": conf.get("AMS_ARGO") or "",
         "argo_domain": conf.get("AMS_ARGO_DOMAIN") or "",
         "argo_token": "",          # 密码不回显，留空=保持原值
+        "cdnym": conf.get("AMS_CDNYM") or "",
         "warp": conf.get("AMS_WARP") or "",
     }
     out = {}
@@ -1955,6 +1956,7 @@ def _apply_payload(data):
         "argo": data.get("argo") or "",
         "argo_domain": data.get("argo_domain") or "",
         "argo_token": data.get("argo_token") or "",
+        "cdnym": data.get("cdnym") or "",
         "warp": data.get("warp") or "",
     }
     src = str(data.get("source") or "").strip()

@@ -184,6 +184,16 @@ fi
 code=$(post_api /api/plugin/settings '{"name":"nodes","values":{"protocols":["hypt"],"uuid":"","name":"","argo":"","argo_domain":"","argo_token":"","warp":""}}')
 [[ "$code" == "200" ]] && echo "ok   nodes 参数保存缺 ports 时沿用原端口（200）" || { echo "FAIL nodes 缺 ports（$code）$(head -c 160 "$TMP/body")"; fail=1; }
 
+# ws/CDN 回源域名：保存后写 AMS_CDNYM，并能在参数页回填
+code=$(post_api /api/plugin/settings '{"name":"nodes","values":{"protocols":["hypt"],"ports":{"hypt":25683},"uuid":"","name":"","argo":"","argo_domain":"","argo_token":"","cdnym":"ws.example.com","warp":""}}')
+cdn_cmd=$(api_get /api/job | json "d.get('output') or d.get('log') or ''")
+bad=$(post_api /api/plugin/settings '{"name":"nodes","values":{"protocols":["hypt"],"ports":{"hypt":25683},"uuid":"","name":"","argo":"","argo_domain":"","argo_token":"","cdnym":"bad domain","warp":""}}')
+if [[ "$code" == "200" ]] && [[ "$cdn_cmd" == *"--cdnym ws.example.com"* ]] && [[ "$bad" == "400" ]]; then
+    echo "ok   ws/CDN 回源域名进入 apply 命令，非法域名被拒（400）"
+else
+    echo "FAIL ws/CDN 回源域名（$code / $bad / $cdn_cmd）"; fail=1
+fi
+
 # settings 必填：ddns 的 zone/record 为空时必须在保存阶段 400，而不是跑脚本后退出码 1
 printf "P_TOKEN='tok'\nP_ZONE=''\nP_RECORD=''\nP_EVERY='5'\n" > "$TMP/conf/plugins/ddns.env"
 chmod 600 "$TMP/conf/plugins/ddns.env"
