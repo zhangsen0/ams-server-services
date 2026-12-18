@@ -53,7 +53,7 @@ accel_url() { # url -> 加速后的 URL；不适用时原样输出
     # `https://gh-proxy.com/#https://github.com/...` 里的 # 只是模板占位分隔符，
     # 真发出去会被当 fragment 丢掉（服务端只看得到 /），所以这里归一化成路径形式。
     case "$out" in
-        *"/#"http://*|*"/#"https://*) out="${out/\/#http/\/http}" ;;
+        *"/#"http://*|*"/#"https://*) out="$(printf '%s' "$out" | sed 's|/#http|/http|')" ;;
     esac
     printf '%s' "$out"
 }
