@@ -158,7 +158,6 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 | `logrotate` | 日志轮转 | 无 |
 | `timesync` | NTP 时间同步 | 无 |
 | `hosts` | /etc/hosts 自定义段 | 无 |
-| `openclaw-node` | OpenClaw 无头执行节点（system.run，面板配置 Gateway/Token/显示名） | 有 |
 
 清单关键字段：
 
