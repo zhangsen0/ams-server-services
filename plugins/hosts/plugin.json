@@ -1,5 +1,6 @@
 {
   "id": "hosts",
+  "stats": {"cmd": ["{{prefix}}/plugins/hosts/run.sh", "status"]},
   "name": "hosts 解析",
   "version": "1.0.0",
   "category": "network",

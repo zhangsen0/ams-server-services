@@ -1,5 +1,6 @@
 {
   "id": "fail2ban-lite",
+  "stats": {"cmd": ["{{prefix}}/plugins/fail2ban-lite/run.sh", "status"]},
   "name": "SSH 防爆破",
   "version": "1.0.0",
   "category": "security",

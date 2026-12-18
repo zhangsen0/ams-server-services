@@ -1,5 +1,6 @@
 {
   "id": "ssh-harden",
+  "stats": {"cmd": ["{{prefix}}/plugins/ssh-harden/run.sh", "status"]},
   "name": "SSH 加固",
   "version": "1.0.0",
   "category": "security",

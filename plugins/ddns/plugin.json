@@ -1,5 +1,6 @@
 {
   "id": "ddns",
+  "stats": {"cmd": ["{{prefix}}/plugins/ddns/run.sh", "status"]},
   "name": "Cloudflare DDNS",
   "version": "1.1.0",
   "category": "network",

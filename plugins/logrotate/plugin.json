@@ -1,5 +1,6 @@
 {
   "id": "logrotate",
+  "stats": {"cmd": ["{{prefix}}/plugins/logrotate/run.sh", "status"]},
   "name": "日志轮转",
   "version": "1.0.0",
   "category": "system",

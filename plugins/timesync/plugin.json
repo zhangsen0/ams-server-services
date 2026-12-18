@@ -1,5 +1,6 @@
 {
   "id": "timesync",
+  "stats": {"cmd": ["{{prefix}}/plugins/timesync/run.sh", "status"]},
   "name": "时间同步",
   "version": "1.0.0",
   "category": "system",

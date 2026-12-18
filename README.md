@@ -172,6 +172,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 | `capabilities` | 能力清单，安装确认框与卡片上直接展示 |
 | `actions` | `start` / `stop` / `restart` / `uninstall`（卸载需输入插件 ID 确认） |
 | `logs` | 面板可查看的日志路径 |
+| `stats` | 插件卡状态行（`cmd` 输出前 8 行） |
 | `services` | 声明该插件拥有的 systemd 服务（服务页与日志下拉据此生成） |
 
 - 面板只执行清单里的**固定 argv**，不拼 shell；日志路径 realpath 后必须落在 `/var/log/ams`、`/etc/ams`、`$PREFIX` 内。
@@ -179,7 +180,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 - 「插件市场」就是本地 `plugins/` 目录：未安装的内置插件自动列出，点安装走统一向导；自己写的插件放进去即可出现（不联网拉索引）。
 - 插件怎么写、怎么调试、怎么验收：见 [插件开发手册](docs/plugin-dev.md)。
 
-接口：`GET /api/plugins`、`POST /api/plugin`、`GET /api/plugin/settings`、`POST /api/plugin/settings`、`GET /api/plugin/logs?id=&i=&lines=`。
+接口：`GET /api/plugins`、`POST /api/plugin`、`GET /api/plugin/settings`、`POST /api/plugin/settings`、`GET /api/plugin/logs?id=&i=&lines=`、`GET /api/plugin/stats?id=`。
 
 ### Cloudflare 隧道组网（`cf-tunnel`）
 

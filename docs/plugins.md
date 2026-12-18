@@ -45,6 +45,7 @@ plugins/
 | `install` | 否 | 安装入口；缺省表示不能由面板安装 |
 | `actions` | 否 | `start` / `stop` / `restart` / `uninstall`，见 §5 |
 | `logs` | 否 | 可在面板查看的日志，见 §6 |
+| `stats` | 否 | 插件卡片上的状态行：`{"cmd": [[...]]}`，见 §6.1 |
 | `settings` | 否 | 装后参数：`file` + `form` + `reload`，见 §5.4 |
 
 ### 占位符
@@ -243,6 +244,16 @@ plugins/
 面板 `/api/plugin/logs?id=<pid>&i=<index>&lines=<n>` 读取日志尾部。
 路径先 `realpath`，再校验必须落在 `/var/log/ams`、`/etc/ams` 或 `$PREFIX` 之内，越界直接拒绝。
 
+### 6.1 stats（插件卡状态行）
+
+```json
+"stats": {"cmd": ["{{prefix}}/plugins/ddns/run.sh", "status"]}
+```
+
+已安装插件才会执行；面板把 stdout/stderr 去掉空行后取前 8 行，显示在插件卡片的能力标签上方。
+用途：定时类插件（备份/DDNS/证书/封禁/自检/流量）把「上次结果」直接摆在卡片上，不用翻日志。
+执行超时 4s，命令来自插件清单，与 `actions` 同一信任级别。
+
 ---
 
 ## 7. API
@@ -252,6 +263,7 @@ plugins/
 | GET | `/api/plugins` | 全部插件（已安装 + 市场）及状态 |
 | POST | `/api/plugin` | `{"name":"<id>","action":"install\|start\|stop\|restart\|uninstall","confirm":"<id>"}` |
 | GET | `/api/plugin/logs?id=&i=&lines=` | 插件日志尾部 |
+| GET | `/api/plugin/stats?id=<id>` | 插件卡状态行（`stats.cmd` 输出，未安装/未声明 400） |
 | GET | `/api/plugin/settings?id=<id>` | 插件参数 schema + 当前值（密码不回显） |
 | POST | `/api/plugin/settings` | `{"name":"<id>","values":{"<key>":"<value>"}}`，保存并按 `reload` 重载 |
 

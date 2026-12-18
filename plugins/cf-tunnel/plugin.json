@@ -1,5 +1,6 @@
 {
   "id": "cf-tunnel",
+  "stats": {"cmd": ["{{prefix}}/plugins/cf-tunnel/run.sh", "status"]},
   "name": "Cloudflare 隧道组网",
   "version": "1.0.0",
   "category": "network",

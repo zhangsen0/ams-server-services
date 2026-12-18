@@ -1,5 +1,6 @@
 {
   "id": "healthcheck",
+  "stats": {"cmd": ["{{prefix}}/plugins/healthcheck/run.sh", "status"]},
   "name": "健康自检",
   "version": "1.0.0",
   "category": "monitor",

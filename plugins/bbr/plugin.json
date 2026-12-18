@@ -1,5 +1,6 @@
 {
   "id": "bbr",
+  "stats": {"cmd": ["{{prefix}}/plugins/bbr/run.sh", "status"]},
   "name": "内核网络调优",
   "version": "1.0.0",
   "category": "system",

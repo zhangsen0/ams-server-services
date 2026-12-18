@@ -1,5 +1,6 @@
 {
   "id": "sync",
+  "stats": {"cmd": ["{{prefix}}/plugins/sync/run.sh", "status"]},
   "name": "目录同步",
   "version": "1.0.0",
   "category": "system",

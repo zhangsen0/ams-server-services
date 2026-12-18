@@ -1,5 +1,6 @@
 {
   "id": "cert",
+  "stats": {"cmd": ["{{prefix}}/plugins/cert/run.sh", "status"]},
   "name": "TLS 证书",
   "version": "1.0.0",
   "category": "security",

@@ -119,6 +119,7 @@ post_api() { # path json -> http code, body in $TMP/body
         -H "Content-Type: application/json" -H "X-CSRF: $csrf" -d "$2"
 }
 api_get() { curl -s -m 8 -b "$JAR" "$BASE$1"; }
+api_get_code() { curl -s -m 8 -b "$JAR" -o /dev/null -w '%{http_code}' "$BASE$1"; }
 
 caps_n=$(api_get /api/plugins | json "[len(p.get('capabilities') or []) for p in d['items'] if p['id']=='cf-tunnel'][0]")
 [[ "${caps_n:-0}" -ge 3 ]] && echo "ok   cf-tunnel capabilities=$caps_n" || { echo "FAIL cf-tunnel capabilities=$caps_n"; fail=1; }
@@ -232,6 +233,22 @@ if [[ "$code" == "200" && "$upver" == "$(cat "$SRC/VERSION")|$(sed -n 's/.*\"ver
 else
     echo "FAIL upgrade 检查更新（$code / $upver）$(head -c 200 "$TMP/body")"; fail=1
 fi
+
+# ---- 插件卡状态行（stats.cmd）与流量卡数据 ----
+printf "P_DIR=%s\nP_KEEP=7\nP_EVERY=1\n" "$TMP/bk" > "$TMP/conf/plugins/backup.env"
+mkdir -p "$TMP/bk"
+hs=$(api_get /api/plugins | json "'True' if any(p.get('id')=='backup' and p.get('has_stats') for p in (d.get('items') or [])) else 'False'")
+[[ "$hs" == "True" ]] && echo "ok   plugins 暴露 has_stats" || { echo "FAIL has_stats 未暴露：$hs"; fail=1; }
+st=$(api_get "/api/plugin/stats?id=backup" | json "'True' if '备份目录' in (d.get('text') or '') else 'False'")
+[[ "$st" == "True" ]] && echo "ok   插件状态行（backup status）" || { echo "FAIL 插件状态行：$st"; fail=1; }
+code=$(api_get_code "/api/plugin/stats?id=nope" || true)
+[[ "$code" == "400" ]] && echo "ok   未知插件状态被拒（400）" || { echo "FAIL 未知插件状态未拒（$code）"; fail=1; }
+
+printf "P_EVERY=5\n" > "$TMP/conf/plugins/traffic.env"
+mkdir -p "$TMP/conf/plugins/state"
+printf "1000 2000 5000 9000\n" > "$TMP/conf/plugins/state/traffic.state"
+trj=$(api_get /api/status | json "'%s|%s|%s' % (d['traffic'].get('installed'), d['traffic'].get('total_rx'), d['traffic'].get('every'))")
+[[ "$trj" == "True|5000|5" ]] && echo "ok   status 带 traffic 累计流量" || { echo "FAIL status.traffic：$trj"; fail=1; }
 
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"

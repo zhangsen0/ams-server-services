@@ -1,5 +1,6 @@
 {
   "id": "openclaw-node",
+  "stats": {"cmd": ["{{prefix}}/plugins/openclaw-node/run.sh", "status"]},
   "name": "OpenClaw 执行节点",
   "version": "1.0.0",
   "category": "system",

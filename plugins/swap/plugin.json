@@ -1,5 +1,6 @@
 {
   "id": "swap",
+  "stats": {"cmd": ["{{prefix}}/plugins/swap/run.sh", "status"]},
   "name": "交换文件",
   "version": "1.0.0",
   "category": "system",

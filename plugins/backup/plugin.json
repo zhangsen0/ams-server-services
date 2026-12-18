@@ -1,5 +1,6 @@
 {
   "id": "backup",
+  "stats": {"cmd": ["{{prefix}}/plugins/backup/run.sh", "status"]},
   "name": "配置备份",
   "version": "1.0.0",
   "category": "system",

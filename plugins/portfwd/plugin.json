@@ -1,5 +1,6 @@
 {
   "id": "portfwd",
+  "stats": {"cmd": ["{{prefix}}/plugins/portfwd/run.sh", "status"]},
   "name": "端口转发",
   "version": "1.0.0",
   "category": "network",

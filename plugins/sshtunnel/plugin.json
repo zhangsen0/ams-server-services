@@ -1,5 +1,6 @@
 {
   "id": "sshtunnel",
+  "stats": {"cmd": ["{{prefix}}/plugins/sshtunnel/run.sh", "status"]},
   "name": "反向 SSH 隧道",
   "version": "1.0.0",
   "category": "network",

@@ -784,6 +784,7 @@ def read_conf():
 # 规范见 docs/plugins.md
 PLUGIN_DIR = os.path.join(PREFIX, "plugins")
 PLUGIN_ENV_DIR = cfg("AMS_PLUGIN_ENV_DIR", "/etc/ams/plugins")
+PLUGIN_STATE_DIR = os.path.join(PLUGIN_ENV_DIR, "state")
 FW_SCRIPT = os.path.join(PLUGIN_DIR, "firewall", "run.sh")
 FW_ENV = os.path.join(PLUGIN_ENV_DIR, "firewall.env")
 SOURCES_ENV = cfg("AMS_SOURCES_ENV", "/etc/ams/sources.env")
@@ -1125,6 +1126,42 @@ def visible_services():
             svc.setdefault("match", svc["name"])
             out.append(svc)
     return out
+
+
+def traffic_payload():
+    """traffic 插件的累计收发流量（插件未安装时 installed=False）。"""
+    envf = os.path.join(PLUGIN_ENV_DIR, "traffic.env")
+    statef = os.path.join(PLUGIN_STATE_DIR, "traffic.state")
+    if not os.path.exists(envf):
+        return {"installed": False}
+    every = 0
+    for line in read_text(envf).splitlines():
+        if line.startswith("P_EVERY="):
+            try:
+                every = int(line.split("=", 1)[1].strip().strip("'\""))
+            except ValueError:
+                every = 0
+            break
+    raw = read_text(statef).split()
+    rx = tx = total_rx = total_tx = 0
+    if len(raw) >= 4:
+        try:
+            rx, tx, total_rx, total_tx = (int(x) for x in raw[:4])
+        except ValueError:
+            pass
+    try:
+        updated = int(os.path.getmtime(statef))
+    except OSError:
+        updated = 0
+    return {
+        "installed": True,
+        "every": every,
+        "rx": rx,
+        "tx": tx,
+        "total_rx": total_rx,
+        "total_tx": total_tx,
+        "updated": updated,
+    }
 
 
 def services_payload():
@@ -1676,6 +1713,7 @@ def plugin_entry(man, mans):
             "default_port": install.get("default_port") or 0,
         },
         "logs": [{"label": str(x.get("label") or "")} for x in (man.get("logs") or [])],
+        "has_stats": bool((man.get("stats") or {}).get("cmd")),
     }
     item.update({k: st[k] for k in ("installed", "running", "summary", "rss_kb")})
     return item
@@ -1912,6 +1950,40 @@ def _log_ok(path):
         if real == b or real.startswith(b.rstrip("/") + "/"):
             return True
     return False
+
+
+_STATS_CACHE = {}
+_STATS_CACHE_TTL = 60
+
+
+def plugin_stats(pid, force=False):
+    """插件自报状态（plugin.json stats.cmd 的输出），只取前若干行给插件卡展示。"""
+    now = time.time()
+    hit = _STATS_CACHE.get(pid)
+    if not force and hit and now - hit[0] < _STATS_CACHE_TTL:
+        return hit[1]
+    mans = load_plugins(force=True)
+    man = mans.get(pid)
+    if man is None:
+        raise ValueError("未知插件")
+    if not _state_of(man)["installed"]:
+        raise ValueError("插件未安装")
+    cmds = _cmds_of(man.get("stats"))
+    if not cmds:
+        raise ValueError("该插件未声明状态输出")
+    out = []
+    for cmd in cmds:
+        if not cmd or not shutil.which(cmd[0]):
+            continue
+        res = run(cmd, timeout=4)
+        text = ((res.stdout or "") + (res.stderr or "")).strip()
+        if text:
+            out.append(text)
+    text = "\n".join(out)
+    rows = [x for x in text.splitlines() if x.strip()][:8]
+    payload = {"id": pid, "label": man.get("name") or pid, "text": "\n".join(rows)}
+    _STATS_CACHE[pid] = (now, payload)
+    return payload
 
 
 def plugin_logs(pid, index, lines=80):
@@ -2324,6 +2396,13 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(200, plugin_settings_state((q.get("id") or [""])[0]))
                     except ValueError as exc:
                         self.send_json(400, {"error": str(exc)})
+            elif path == "/api/plugin/stats":
+                q = parse_qs(urlparse(self.path).query)
+                if self.require_auth():
+                    try:
+                        self.send_json(200, plugin_stats((q.get("id") or [""])[0]))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
             elif path == "/api/plugin/logs":
                 q = parse_qs(urlparse(self.path).query)
                 if self.require_auth():
@@ -2600,6 +2679,7 @@ class Handler(BaseHTTPRequestHandler):
             "ips": ips,
             "public_ip": public_ip,
             "services": services_payload(),
+            "traffic": traffic_payload(),
             "protocols": protocol_states(),
             "job": job_state(),
             "systemd": HAS_SYSTEMD,
@@ -2918,6 +2998,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <div class="card"><h3>磁盘</h3><div class="big" id="diskBig">-</div><div class="bar" id="diskBar"><i style="width:0"></i></div><div class="small" id="diskSmall">-</div></div>
     <div class="card"><h3>运行时间</h3><div class="big" id="uptimeBig">-</div><div class="small" id="hostSmall">-</div></div>
     <div class="card"><h3>本机 IP</h3><div class="big" id="ipBig">-</div><div class="small" id="ipSmall">-</div></div>
+    <div class="card" id="trCard" style="display:none"><h3>流量统计</h3><div class="big" id="trBig">-</div><div class="small" id="trSmall">-</div></div>
   </div>
   <h3 class="sec">服务状态</h3>
   <table><thead><tr><th>服务</th><th>状态</th><th>PID</th><th>内存</th></tr></thead><tbody id="svcMini"></tbody></table>
@@ -3293,12 +3374,16 @@ function pluginCard(p){
   const meta=[p.version?"v"+p.version:"",p.rss_kb?fmtBytes(p.rss_kb):""].filter(Boolean).join(" · ");
   const caps=(p.capabilities||[]).map(c=>`<span class="tag">${esc(c)}</span>`).join(" ");
   const block=p.blocked?`<div class="small" style="margin-top:2px;color:#b45309">${esc(p.blocked)}</div>`:"";
+  const trs=(p.id==="traffic"&&p.installed&&lastStatus&&lastStatus.traffic&&lastStatus.traffic.installed)?lastStatus.traffic:null;
+  const trLine=trs?`<div class="small" style="margin-top:2px">\u7d2f\u8ba1\u6536 ${fmtBytes(trs.total_rx/1024)} \u00b7 \u53d1 ${fmtBytes(trs.total_tx/1024)}${trs.updated?" \u00b7 \u66f4\u65b0\u4e8e "+new Date(trs.updated*1000).toLocaleTimeString():""}</div>`:"";
   return `<div class="card">
     <h3>${esc(p.name)}</h3>
     <div class="big"><span class="dot ${dot}"></span>${state}</div>
     <div class="small">${esc(p.summary||"")}</div>
     <div class="small muted" style="margin-top:2px">${esc(p.description||"")}</div>
     <div class="small muted" style="margin-top:2px">${esc(meta)}</div>
+    ${trLine}
+    ${(p.installed&&p.has_stats)?`<div class="small" style="margin-top:2px;white-space:pre-line" id="pstat-${p.id}">\u72b6\u6001\u8bfb\u53d6\u4e2d\u2026</div>`:""}
     ${caps?`<div class="small" style="margin-top:6px">${caps}</div>`:""}
     ${block}
     <div class="row" style="margin-top:10px">${pluginButtons(p)}</div>
@@ -3335,6 +3420,18 @@ function renderPlugins(d){
   });
   applyPluginTabs();
   fillPluginLogs();
+  fillPluginStats();
+}
+async function fillPluginStats(){
+  const list=(PLUGINS||[]).filter(p=>p.installed&&p.has_stats);
+  await Promise.all(list.map(async p=>{
+    const el=document.getElementById("pstat-"+p.id);
+    if(!el)return;
+    try{
+      const d=await api("/api/plugin/stats?id="+encodeURIComponent(p.id));
+      el.textContent=d.text||"\u6682\u65e0\u8f93\u51fa";
+    }catch(e){el.textContent="\u72b6\u6001\u8bfb\u53d6\u5931\u8d25\uff1a"+e.message;}
+  }));
 }
 async function loadPlugins(){
   try{renderPlugins(await api("/api/plugins"));}catch(e){toast("插件列表读取失败："+e.message);}
@@ -3601,6 +3698,18 @@ async function loadStatus(){
   $("#hostSmall").textContent=d.host+" · "+d.kernel;
   $("#ipBig").textContent=d.public_ip||"检测中…";
   $("#ipSmall").textContent="内网 "+(((d.ips||[]).join(" · "))||d.ip||"-");
+  const tr=d.traffic||{};
+  const trCard=document.getElementById("trCard");
+  if(trCard){
+    if(tr.installed){
+      trCard.style.display="";
+      $("#trBig").textContent="\u2193 "+fmtBytes(tr.total_rx/1024)+"\u3000\u2191 "+fmtBytes(tr.total_tx/1024);
+      const up=tr.updated?new Date(tr.updated*1000).toLocaleTimeString():"\u5c1a\u672a\u91c7\u6837";
+      $("#trSmall").textContent="\u7d2f\u8ba1\u6536\u53d1 \u00b7 \u6bcf "+(tr.every||"-")+" \u5206\u949f\u91c7\u6837 \u00b7 "+up;
+    }else{
+      trCard.style.display="none";
+    }
+  }
   $("#svcMini").innerHTML=d.services.map(s=>svcRow(s,false)).join("")||`<tr><td colspan="4" class="muted">暂无服务</td></tr>`;
   $("#svcRows").innerHTML=d.services.map(s=>svcRow(s,true)).join("")||`<tr><td colspan="6" class="muted">暂无服务</td></tr>`;
   $("#nodeMini").innerHTML=d.protocols.filter(p=>p.enabled).map(p=>`<tr><td>${esc(p.label)}</td><td><code>${esc(p.port)}</code></td><td><span class="dot ok"></span>已启用</td></tr>`).join("")||`<tr><td colspan="3" class="muted">尚未部署</td></tr>`;
