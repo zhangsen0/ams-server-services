@@ -26,6 +26,8 @@ VERSION="$(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
 
 # shellcheck source=lib/easytier-install.sh
 . "$SRC/lib/easytier-install.sh"
+# shellcheck source=lib/accel.sh
+. "$SRC/lib/accel.sh"
 # 只支持公开仓库：内核源一律普通 HTTP 下载，不带任何 token
 
 G='\033[32m'; Y='\033[33m'; R='\033[31m'; N='\033[0m'
@@ -639,6 +641,7 @@ install -m 0644 "$SRC/lib/protocols.tsv" "$PREFIX/lib/protocols.tsv"
 install -m 0644 "$SRC/lib/easytier-install.sh" "$PREFIX/lib/easytier-install.sh"
 install -m 0644 "$SRC/lib/binaries.tsv" "$PREFIX/lib/binaries.tsv"
 install -m 0644 "$SRC/lib/subtunnel.py" "$PREFIX/lib/subtunnel.py"
+install -m 0644 "$SRC/lib/accel.sh" "$PREFIX/lib/accel.sh"
 rm -f "$PREFIX/lib/gh_fetch.sh"   # 1.6.0 起只支持公开仓库，清掉旧版遗留
 install -m 0644 "$SRC/panel/panel.py" "$PREFIX/panel/panel.py"
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"

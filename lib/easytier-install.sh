@@ -52,9 +52,22 @@ os.chmod(conf_path, 0o600)
 PY
 }
 
-# 普通下载（只支持公开仓库/目录，不带任何 token）
+# 加速代理：lib/accel.sh 由调用方 source（ams / install.sh）；没有就原样返回
+et_accel() { # url
+    if command -v accel_url >/dev/null 2>&1; then
+        accel_url "$1" 2>/dev/null || printf '%s' "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# 普通下载（只支持公开仓库/目录，不带任何 token）；先试加速地址再回退原址
 et_curl() { # out url [max-time]
-    local out="$1" url="$2" max="${3:-300}"
+    local out="$1" url="$2" max="${3:-300}" acc
+    acc="$(et_accel "$url")"
+    if [ "$acc" != "$url" ] && curl -fsSL --retry 1 --max-time "$max" -o "$out" "$acc" 2>/dev/null; then
+        return 0
+    fi
     curl -fsSL --retry 2 --max-time "$max" -o "$out" "$url"
 }
 
@@ -123,13 +136,13 @@ et_fetch_binaries() {
     else
         if [[ -z "$ET_VERSION" ]]; then
             ET_VERSION="$(curl -fsSL --max-time 20 \
-                https://api.github.com/repos/EasyTier/EasyTier/releases/latest \
+                "$(et_accel https://api.github.com/repos/EasyTier/EasyTier/releases/latest)" \
                 | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])' 2>/dev/null || true)"
         fi
         [[ -n "$ET_VERSION" ]] || die "无法获取 EasyTier 版本，可用 --et-version vX.Y.Z 指定，或改用 --source offline"
         URL="https://github.com/EasyTier/EasyTier/releases/download/${ET_VERSION}/easytier-linux-${ASSET}-${ET_VERSION}.zip"
         log "下载 $URL"
-        if ! curl -fL --max-time 300 -o "$TMP/et.zip" "$URL"; then
+        if ! et_curl "$TMP/et.zip" "$URL" 300; then
             rm -rf "$TMP"
             die "EasyTier 下载失败（国内网络可能需要代理）；可改用 --source offline 或 custom"
         fi

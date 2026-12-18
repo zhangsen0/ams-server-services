@@ -1582,6 +1582,8 @@ def _confirm_of(value):
 
 # 内核源表单：单一真源。前端由 /api/sources 返回这份 schema 渲染，不写死字段。
 # show_if 支持级联：只显示当前选择需要的输入框。
+ACCEL_DEFAULT = "https://gh-proxy.com/#${ams-url}"
+
 SOURCES_FORM = [
     {"key": "default", "type": "select", "label": "默认源", "default": "upstream",
      "options": [
@@ -1595,6 +1597,11 @@ SOURCES_FORM = [
     {"key": "offline", "type": "text", "label": "目录",
      "placeholder": "/opt/ams/vendor/bin",
      "show_if": {"key": "default", "in": ["offline"]}},
+    {"key": "accelerator", "type": "text", "label": "加速代理",
+     "default": ACCEL_DEFAULT, "placeholder": ACCEL_DEFAULT,
+     "hint": "GitHub 下载加速模板：${ams-url} 会被替换成真实地址（如 https://gh-proxy.com/#${ams-url}、"
+             "https://gh-proxy.com?url=${ams-url}）；不含占位符则当作前缀拼接；填 off 关闭；"
+             "加速失败自动回退直连"},
 ]
 
 
@@ -1615,7 +1622,9 @@ def sources_state():
     ]
     if default not in {x["id"] for x in items}:
         default = "upstream"
-    return {"default": default, "items": items, "form": SOURCES_FORM}
+    accel = (env.get("AMS_ACCEL_TEMPLATE") or "").strip() or ACCEL_DEFAULT
+    return {"default": default, "items": items, "form": SOURCES_FORM,
+            "accelerator": accel}
 
 
 def _check_source(src):
@@ -1632,6 +1641,7 @@ _SOURCE_KEYS = {
     "default": "AMS_SOURCE_DEFAULT",
     "custom": "AMS_SOURCE_CUSTOM_BASE",
     "offline": "AMS_SOURCE_OFFLINE_DIR",
+    "accelerator": "AMS_ACCEL_TEMPLATE",
 }
 
 
@@ -1651,13 +1661,22 @@ def sources_save(payload):
         if k not in payload:
             continue
         val = str(payload.get(k) or "").strip()
-        if any(ch in val for ch in "\n\r\0'\"`$\\"):
+        # 加速代理是模板，允许 $ { } # ? = 等占位符字符；其余字段仍按严格白名单
+        bad = "\n\r\0'\"`\\" if k != "accelerator" else "\n\r\0'\"`\\<> "
+        if any(ch in val for ch in bad):
             raise ValueError("内核源参数含非法字符：%s" % k)
         if k == "custom" and val and not (
                 val.startswith("http://") or val.startswith("https://")):
             raise ValueError("地址必须以 http:// 或 https:// 开头：%s" % k)
         if k == "offline" and val and not val.startswith("/"):
             raise ValueError("离线源必须是绝对路径：%s" % k)
+        if k == "accelerator":
+            low = val.lower()
+            if val and low not in ("off", "none") and not (
+                    val.startswith("http://") or val.startswith("https://")):
+                raise ValueError("加速代理模板必须以 http:// 或 https:// 开头（或 off 关闭）")
+            if len(val) > 512:
+                raise ValueError("加速代理模板过长")
         if k == "default" and val and val not in {"upstream", "custom", "offline"}:
             # 允许直接写地址 / 目录作为默认源
             if not (val.startswith("http://") or val.startswith("https://") or val.startswith("/")):

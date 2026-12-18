@@ -84,8 +84,10 @@ ip_fields=$(curl -s -m 8 -b "$JAR" "$BASE/api/status" | json "'public_ip' in d a
 
 src_json=$(curl -s -m 8 -b "$JAR" "$BASE/api/settings" | json "len(d.get('sources',{}).get('items',[]))")
 [[ "$src_json" == "3" ]] && echo "ok   settings.sources.items=3" || { echo "FAIL settings.sources.items=$src_json"; fail=1; }
-src_form=$(curl -s -m 8 -b "$JAR" "$BASE/api/sources" | json "','.join(f['key'] for f in d.get('form',[]))+('|'+str('show_if' in d['form'][1]))")
-[[ "$src_form" == "default,custom,offline|True" ]] && echo "ok   内核源表单 schema + show_if 级联" || { echo "FAIL 内核源表单 schema：$src_form"; fail=1; }
+src_form=$(curl -s -m 8 -b "$JAR" "$BASE/api/sources" | json "','.join(f['key'] for f in d.get('form',[]))+('|'+str('show_if' in d['form'][1]))+'|'+str(d.get('accelerator'))")
+[[ "$src_form" == "default,custom,offline,accelerator|True|https://gh-proxy.com/#\${ams-url}" ]] \
+  && echo "ok   内核源表单 schema + show_if 级联 + 加速代理默认值" \
+  || { echo "FAIL 内核源表单 schema：$src_form"; fail=1; }
 
 csrf=$(curl -s -m 8 -b "$JAR" "$BASE/" | grep -o 'const CSRF="[^"]*"' | cut -d'"' -f2)
 post_src() { # json -> http code, body in $TMP/body
@@ -102,6 +104,28 @@ fi
 [[ "$(stat -c '%a' "$TMP/sources.env")" == "600" ]] && echo "ok   sources.env 权限 600" || { echo "FAIL sources.env 权限 $(stat -c '%a' "$TMP/sources.env")"; fail=1; }
 
 grep -q "AMS_SOURCE_TOKEN" "$TMP/sources.env" && { echo "FAIL 仍写入 token"; fail=1; } || echo "ok   不写 token（仅公开仓库）"
+
+# 加速代理：模板写入 + 非法值 400
+code=$(post_src '{"accelerator":"https://gh-proxy.com?url=${ams-url}"}')
+if [[ "$code" == "200" ]] && grep -q "AMS_ACCEL_TEMPLATE='https://gh-proxy.com?url=\${ams-url}'" "$TMP/sources.env"; then
+    echo "ok   加速代理模板写入"
+else
+    echo "FAIL 加速代理模板写入（$code）$(head -c 160 "$TMP/body")"; fail=1
+fi
+acc_json=$(curl -s -m 8 -b "$JAR" "$BASE/api/sources" | json "d.get('accelerator')")
+[[ "$acc_json" == 'https://gh-proxy.com?url=${ams-url}' ]] && echo "ok   加速代理回显" || { echo "FAIL 加速代理回显：$acc_json"; fail=1; }
+code=$(post_src '{"accelerator":"javascript:alert(1)"}')
+[[ "$code" == "400" ]] && echo "ok   加速代理非法值 400" || { echo "FAIL 加速代理非法值应 400，得 $code"; fail=1; }
+code=$(post_src '{"accelerator":"off"}')
+[[ "$code" == "200" ]] && grep -q "AMS_ACCEL_TEMPLATE='off'" "$TMP/sources.env" && echo "ok   加速代理可关闭（off）" \
+  || { echo "FAIL 加速代理 off 写入（$code）$(head -c 160 "$TMP/body")"; fail=1; }
+amsc_en=$(bash -c 'set -a; . "$1"; set +a; . "$2"; accel_url https://github.com/a/b.zip' _ "$TMP/sources.env" "$PWD/lib/accel.sh")
+[[ "$amsc_en" == "https://github.com/a/b.zip" ]] && echo "ok   accel off 时原样返回" || { echo "FAIL accel off：$amsc_en"; fail=1; }
+code=$(post_src '{"accelerator":"https://gh-proxy.com/#${ams-url}"}')
+acc_def=$(bash -c 'set -a; . "$1"; set +a; . "$2"; accel_url https://github.com/a/b.zip' _ "$TMP/sources.env" "$PWD/lib/accel.sh")
+[[ "$acc_def" == "https://gh-proxy.com/#https://github.com/a/b.zip" ]] && echo "ok   accel 默认模板替换" || { echo "FAIL accel 默认：$acc_def"; fail=1; }
+acc_skip=$(bash -c 'set -a; . "$1"; set +a; . "$2"; accel_url https://example.com/x.zip' _ "$TMP/sources.env" "$PWD/lib/accel.sh")
+[[ "$acc_skip" == "https://example.com/x.zip" ]] && echo "ok   accel 非 GitHub 不改写" || { echo "FAIL accel 非 GitHub：$acc_skip"; fail=1; }
 
 code=$(post_src '{"default":"nope"}')
 [[ "$code" == "400" ]] && echo "ok   非法默认源被拒（400）" || { echo "FAIL 非法默认源未拒（$code）"; fail=1; }
