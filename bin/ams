@@ -836,6 +836,22 @@ upgrade_migrate() {
         sed -i '/^ETMGR_PORT=/d' "$ET_ENV_FILE"
         echo "[ams] 已清理 easytier.env 的 ETMGR_PORT"
     fi
+    # 1.11.4：老版本写的定时 unit 里 ExecStart 可能是裸命令名，systemd 会拒绝启动，
+    # 这里把首个命令补成绝对路径（找不到对应程序则跳过，不动用户自定义 unit）。
+    local u exe abs fixed=0
+    for u in /etc/systemd/system/ams-*.service /etc/systemd/system/{backup,ddns,timesync,sync,traffic,healthcheck}.service; do
+        [[ -f "$u" ]] || continue
+        exe="$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$u" | head -n 1)"
+        [[ -n "$exe" && "$exe" != /* ]] || continue
+        abs="$(type -P "$exe" 2>/dev/null || true)"
+        [[ -n "$abs" ]] || continue
+        sed -i "s|^ExecStart=$exe|ExecStart=$abs|" "$u"
+        fixed=1
+        echo "[ams] 已修复 $(basename "$u") 的 ExecStart → $abs"
+    done
+    if (( fixed )) && has_systemd; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
 }
 
 cmd_upgrade() {

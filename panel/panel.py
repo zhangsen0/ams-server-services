@@ -1344,7 +1344,7 @@ def firewall_action(action, spec=""):
     if not os.path.exists(FW_ENV) or not os.path.isfile(FW_SCRIPT):
         raise ValueError("防火墙插件未安装")
     args = []
-    if action in ("auto", "apply", "enable", "disable"):
+    if action in ("auto", "apply", "enable", "disable", "prune"):
         args = [action]
     elif action == "mode":
         if spec not in ("deny", "allow"):
@@ -3069,6 +3069,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   </div>
   <div class="row" style="margin-top:12px">
     <button class="primary" id="fwAuto">一键放行插件端口</button>
+    <button class="mini" id="fwPrune" title="移除无声明、无监听的历史放行项">清理残留</button>
     <button class="mini" id="fwEnable">启用</button>
     <button class="mini" id="fwDisable">停用</button>
     <button class="mini" id="fwRefresh">刷新</button>
@@ -3457,7 +3458,7 @@ function renderFirewall(d){
   const on=!!FW.enabled, act=!!FW.active;
   state.innerHTML=(on?'<span class="dot ok"></span>':'<span class="dot bad"></span>')+(on?'已启用':'已停用')+(on&&!act?'<div class="small muted">内核规则未生效</div>':"");
   document.getElementById("fwMeta").textContent=(FW.mode_label||"")+" · 后端 "+(FW.backend||"无")+" · 规则 "+(FW.rules_count||0)+" 条 · 系统 INPUT "+(FW.policy||"-")+(FW.ipv6_active?" · IPv6 已启用":"");
-  document.getElementById("fwTune").textContent="已放行 "+(FW.ports_allowed||0)+" / "+(FW.ports_total||0)+" 个端口 · 对外监听 "+(FW.listening_public||0)+" 个"+(FW.available?"":" · iptables 不可用");
+  document.getElementById("fwTune").textContent="已放行 "+(FW.ports_allowed||0)+" / "+(FW.ports_total||0)+" 个端口 · 对外监听 "+(FW.listening_public||0)+" 个"+(FW.stale_count?" · 残留放行 "+FW.stale_count+" 项（点「清理残留」）":"")+(FW.available?"":" · iptables 不可用");
   document.getElementById("fwMode").value=FW.mode||"deny";
   const rows=FW.ports||[];
   document.getElementById("fwRows").innerHTML=rows.map(fwCellRow).join("")||'<tr><td colspan="6" class="muted">暂无可展示的端口</td></tr>';
@@ -3480,6 +3481,7 @@ async function fwAction(action,extra){
   }catch(e){toast("失败："+e.message);if(msg)msg.textContent="失败："+e.message;loadFirewall();}
 }
 document.getElementById("fwAuto").onclick=()=>fwAction("auto");
+document.getElementById("fwPrune").onclick=()=>fwAction("prune");
 document.getElementById("fwEnable").onclick=()=>fwAction("enable");
 document.getElementById("fwDisable").onclick=()=>fwAction("disable");
 document.getElementById("fwRefresh").onclick=loadFirewall;

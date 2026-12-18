@@ -352,6 +352,45 @@ do_apply() {
   return 0
 }
 
+claimed_specs() { # 有意义的端口全集：声明 ∪ 监听 ∪ 基础保护
+  { collect_declared | cut -d'|' -f1
+    listen_summary | cut -d'|' -f1
+    safety_specs | tr ',' '\n'
+  } | sed '/^$/d' | sort -u | tr '\n' ','
+}
+
+stale_specs() { # P_ALLOW 中「无声明、无监听、非基础保护」的历史残留（每行一项）
+  local cur claimed s
+  cur=$(normalize_specs "$(env_get "$ENVF" P_ALLOW '')")
+  claimed=$(claimed_specs)
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    has_spec "$s" "$claimed" || printf '%s\n' "$s"
+  done <<EOF
+$cur
+EOF
+}
+
+do_prune() { # 清掉残留放行项（例如已下线的 EasyTier 管理端口），并重写规则
+  local cur keep="" s stale
+  cur=$(normalize_specs "$(env_get "$ENVF" P_ALLOW '')")
+  stale=$(stale_specs)
+  if [ -z "$stale" ]; then
+    say "没有残留放行项"
+    return 0
+  fi
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    printf '%s\n' "$stale" | grep -Fxq "$s" && continue
+    keep="${keep:+$keep,}$s"
+  done <<EOF
+$cur
+EOF
+  env_save "$ENVF" P_ALLOW "$keep"
+  say "已移除残留放行：$(printf '%s' "$stale" | tr '\n' ' ')"
+  do_apply
+}
+
 auto_merge() { # 把探测到的对外端口并入 P_ALLOW，输出新增项（基础保护端口由 safety 隐式放行，不写入）
   local cur det="" merged s added="" safety
   cur=$(normalize_specs "$(env_get "$ENVF" P_ALLOW '')" | tr '\n' ',')
@@ -524,6 +563,7 @@ do_api() {
   mode=$(env_get "$ENVF" P_MODE deny)
   case "$mode" in allow|deny) ;; *) mode=deny ;; esac
   allow=$(normalize_specs "$(env_get "$ENVF" P_ALLOW '')" | tr '\n' ',' | sed 's/,$//')
+  stale=$(stale_specs | tr '\n' ',' | sed 's/,$//')
   deny=$(normalize_specs "$(env_get "$ENVF" P_DENY '')" | tr '\n' ',' | sed 's/,$//')
   safety=$(safety_specs)
   policy=""; backend=""
@@ -572,10 +612,10 @@ $("$IPT" -S "$CHAIN" 2>/dev/null || true)
 EOF
   fi
 
-  printf '{"backend":"%s","available":%s,"enabled":%s,"active":%s,"ipv6_active":%s,"mode":"%s","policy":"%s","allow":"%s","deny":"%s","safety":"%s","ports":[%s],"rules":[%s],"rules_count":%d,"ports_total":%d,"ports_allowed":%d,"listening_public":%d}\n' \
+  printf '{"backend":"%s","available":%s,"enabled":%s,"active":%s,"ipv6_active":%s,"mode":"%s","policy":"%s","allow":"%s","deny":"%s","safety":"%s","ports":[%s],"rules":[%s],"rules_count":%d,"ports_total":%d,"ports_allowed":%d,"listening_public":%d,"stale":"%s","stale_count":%d}\n' \
     "$(json_esc "$backend")" "$(bool_json "$(v4_ok && echo 1 || echo 0)")" "$(bool_json "$enabled")" "$(bool_json "$active")" "$(bool_json "$ipv6_active")" \
     "$mode" "$(json_esc "${policy:-UNKNOWN}")" "$(json_esc "$allow")" "$(json_esc "$deny")" "$(json_esc "$safety")" \
-    "$jrows" "$jrules" "$rules_count" "$total" "$allowed_count" "$listen_pub"
+"$jrows" "$jrules" "$rules_count" "$total" "$allowed_count" "$listen_pub" "$(json_esc "$stale")" "$(printf '%s' "$stale" | tr ',' '\n' | sed '/^$/d' | wc -l | tr -d ' ')"
 }
 
 json_esc() {

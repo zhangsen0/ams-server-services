@@ -215,6 +215,8 @@ else
 fi
 code=$(post_api /api/firewall '{"action":"allow","spec":"8080/tcp"}')
 [[ "$code" == "200" ]] && grep -q "dry-run" "$TMP/body" && echo "ok   firewall 放行端口（dry-run）" || { echo "FAIL firewall 放行端口（$code）"; fail=1; }
+code=$(post_api /api/firewall '{"action":"prune"}')
+[[ "$code" == "200" ]] && grep -q "firewall" "$TMP/body" && echo "ok   firewall 清理残留（dry-run）" || { echo "FAIL firewall 清理残留（$code）$(head -c 160 "$TMP/body")"; fail=1; }
 
 # ---- 升级页：状态接口与非法操作；检查更新走离线目录（不联网） ----
 upj=$(api_get /api/upgrade | json "'%s|%s|%s' % (d.get('current'), len(d.get('plugins') or []), 'True' if (d.get('sources') or {}).get('items') else 'False')")
