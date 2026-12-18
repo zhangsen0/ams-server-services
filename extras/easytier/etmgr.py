@@ -25,7 +25,15 @@ import re
 import subprocess
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
+try:  # Python 3.7+
+    from http.server import ThreadingHTTPServer
+except ImportError:  # Python 3.6（CentOS 7）没有 ThreadingHTTPServer
+    import socketserver
+
+    class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
 from urllib.parse import urlparse, parse_qs
 
 ET = os.environ.get("ET_HOME", "/opt/ams/easytier")
@@ -46,16 +54,84 @@ DEFAULT_CONF = {
         "password_sha256": os.environ.get("ETMGR_PASS_SHA256", ""),
     },
     "node": {
+        # 组网模式：relay=纯中继（只转发，不建 TUN）；custom=自定义组网（可分配虚拟 IP、代理网段）
+        "mode": "relay",
         "hostname": "ams-relay-01",
         "machine_id": "ams-relay-01",
+        "instance_name": "",
         "port": int(os.environ.get("ET_PORT") or os.environ.get("EASYTIER_PORT") or "30168"),
         "listen_tcp": True,
         "listen_udp": True,
+        "listeners": [],
+        "mapped_listeners": [],
         "network_name": "default",
         "network_secret": "",
+        "ipv4": "",
+        "ipv6": "",
+        "dhcp": False,
+        "no_tun": False,
+        "peers": [],
+        "external_node": "",
+        "no_listener": False,
+        "proxy_networks": [],
+        "proxy_forward_by_system": False,
+        "manual_routes": [],
+        "exit_nodes": [],
+        "enable_exit_node": False,
+        "latency_first": False,
+        "vpn_portal": "",
+        "socks5": "",
+        "port_forward": [],
+        "accept_dns": False,
+        "tld_dns_zone": "",
+        "private_mode": False,
+        "secure_mode": False,
+        "local_private_key": "",
+        "local_public_key": "",
+        "credential": "",
+        "credential_file": "",
         "relay_network_whitelist": "*",
+        "relay_all_peer_rpc": False,
+        "p2p_only": False,
+        "lazy_p2p": False,
+        "disable_p2p": False,
+        "need_p2p": False,
+        "disable_udp_hole_punching": False,
+        "disable_tcp_hole_punching": False,
+        "disable_sym_hole_punching": False,
+        "disable_upnp": False,
+        "disable_encryption": False,
+        "encryption_algorithm": "",
+        "compression": "",
+        "default_protocol": "",
+        "multi_thread": False,
+        "multi_thread_count": 0,
+        "disable_ipv6": False,
+        "dev_name": "",
+        "mtu": 0,
+        "use_smoltcp": False,
+        "enable_kcp_proxy": False,
+        "disable_kcp_input": False,
+        "enable_quic_proxy": False,
+        "disable_quic_input": False,
+        "disable_relay_kcp": False,
+        "disable_relay_quic": False,
+        "enable_relay_foreign_network_kcp": False,
+        "enable_relay_foreign_network_quic": False,
+        "foreign_relay_bps_limit": 0,
+        "instance_recv_bps_limit": 0,
+        "tcp_whitelist": [],
+        "udp_whitelist": [],
+        "stun_servers": [],
+        "stun_servers_v6": [],
+        "ipv6_public_addr_provider": False,
+        "ipv6_public_addr_auto": False,
+        "ipv6_public_addr_prefix": "",
         "rpc_portal": os.environ.get("ET_RPC_PORTAL", "127.0.0.1:15888"),
+        "rpc_portal_whitelist": "",
         "extra_args": [],
+        # 非空时直接用官方 TOML 配置（优先于上面的表单参数）
+        "config_toml": "",
     },
     "public_domain": os.environ.get("PUBLIC_HOST", ""),
     "public_ip": os.environ.get("PUBLIC_IP", ""),
@@ -103,38 +179,253 @@ def save_conf(c):
     os.replace(tmp, CONF)
 
 
+TOML_FILE = os.path.join(ET, "data", "custom.toml")
+
+
+def _str(node, key, default=""):
+    val = node.get(key)
+    if val is None:
+        return default
+    return str(val).strip()
+
+
+def _list(node, key):
+    val = node.get(key)
+    if isinstance(val, str):
+        val = [x for x in re.split(r"[\s,]+", val) if x]
+    if not isinstance(val, (list, tuple)):
+        return []
+    return [str(x).strip() for x in val if str(x).strip()]
+
+
 def gen_args(node):
-    """把 node 配置翻译成 easytier-core 的参数列表（一行一个，供 start.sh mapfile 读）"""
-    a = ["--no-tun"]
-    port = int(node.get("port") or 30168)
-    ls = []
-    if node.get("listen_tcp", True):
-        ls.append("tcp://0.0.0.0:%d" % port)
-    if node.get("listen_udp", True):
-        ls.append("udp://0.0.0.0:%d" % port)
-    if ls:
+    """把 node 配置翻译成 easytier-core 参数列表（一行一个，供 run-core.sh mapfile 读）。
+
+    1) 填了 config_toml 时直接用官方 TOML（--config-file），只额外补 rpc-portal；
+    2) 否则按表单字段生成 CLI 参数，覆盖 easytier-core 2.6 官方全部组网选项；
+    3) mode=relay 保持纯中继（--no-tun），mode=custom 才允许建 TUN / 分配虚拟 IP。
+    """
+    a = []
+    rpc = _str(node, "rpc_portal") or "127.0.0.1:15888"
+    if str(node.get("config_toml") or "").strip():
+        return ["--config-file", TOML_FILE, "--rpc-portal", rpc]
+
+    mode = "custom" if _str(node, "mode") == "custom" else "relay"
+    if mode == "relay" or node.get("no_tun"):
+        a.append("--no-tun")
+
+    # 监听：自定义 listeners 优先，否则用「中继端口 + TCP/UDP 开关」拼
+    ls = _list(node, "listeners")
+    if not ls:
+        port = int(node.get("port") or 30168)
+        if node.get("listen_tcp", True):
+            ls.append("tcp://0.0.0.0:%d" % port)
+        if node.get("listen_udp", True):
+            ls.append("udp://0.0.0.0:%d" % port)
+    if node.get("no_listener"):
+        a.append("--no-listener")
+    elif ls:
         a += ["--listeners"] + ls
-    if node.get("relay_network_whitelist"):
-        a += ["--relay-network-whitelist", str(node["relay_network_whitelist"])]
-    if node.get("hostname"):
-        a += ["--hostname", str(node["hostname"])]
-    if node.get("machine_id"):
-        a += ["--machine-id", str(node["machine_id"])]
-    if node.get("network_name"):
-        a += ["--network-name", str(node["network_name"])]
-    # 密钥为空时直接不传，避免命令行出现空字符串参数
-    if str(node.get("network_secret") or "").strip() != "":
-        a += ["--network-secret", str(node["network_secret"])]
-    a += ["--rpc-portal", str(node.get("rpc_portal") or "127.0.0.1:15888")]
+    mapped = _list(node, "mapped_listeners")
+    if mapped:
+        a += ["--mapped-listeners"] + mapped
+
+    # 身份与网络
+    for key, flag in (("hostname", "--hostname"), ("machine_id", "--machine-id"),
+                      ("instance_name", "--instance-name"),
+                      ("network_name", "--network-name")):
+        val = _str(node, key)
+        if val:
+            a += [flag, val]
+    # 密钥类：为空时直接不传，避免命令行出现空字符串参数
+    for key, flag in (("network_secret", "--network-secret"),
+                      ("local_private_key", "--local-private-key"),
+                      ("local_public_key", "--local-public-key"),
+                      ("credential", "--credential"),
+                      ("credential_file", "--credential-file")):
+        val = _str(node, key)
+        if val:
+            a += [flag, val]
+
+    # 虚拟 IP / DHCP
+    for key, flag in (("ipv4", "--ipv4"), ("ipv6", "--ipv6"), ("dev_name", "--dev-name")):
+        val = _str(node, key)
+        if val:
+            a += [flag, val]
+    if node.get("dhcp"):
+        a.append("--dhcp")
+
+    # 对端与发现
+    peers = _list(node, "peers")
+    if peers:
+        a += ["--peers"] + peers
+    ext = _str(node, "external_node")
+    if ext:
+        a += ["--external-node", ext]
+    if _str(node, "default_protocol"):
+        a += ["--default-protocol", _str(node, "default_protocol")]
+
+    # 子网代理与路由
+    pn = _list(node, "proxy_networks")
+    if pn:
+        a += ["--proxy-networks", ",".join(pn)]
+    if node.get("proxy_forward_by_system"):
+        a.append("--proxy-forward-by-system")
+    mr = _list(node, "manual_routes")
+    if mr:
+        a += ["--manual-routes"] + mr
+    en = _list(node, "exit_nodes")
+    if en:
+        a += ["--exit-nodes"] + en
+    if node.get("enable_exit_node"):
+        a.append("--enable-exit-node")
+    if node.get("latency_first"):
+        a.append("--latency-first")
+
+    # 对外入口
+    vp = _str(node, "vpn_portal")
+    if vp:
+        a += ["--vpn-portal", vp]
+    s5 = _str(node, "socks5")
+    if s5:
+        a += ["--socks5", s5]
+    pf = _list(node, "port_forward")
+    if pf:
+        a += ["--port-forward"] + pf
+
+    # DNS（accept-dns 是必填值参数，必须显式给 true）
+    if node.get("accept_dns"):
+        a += ["--accept-dns", "true"]
+    tz = _str(node, "tld_dns_zone")
+    if tz:
+        a += ["--tld-dns-zone", tz]
+
+    # 中继与穿透
+    whitelist = _str(node, "relay_network_whitelist")
+    if whitelist:
+        a += ["--relay-network-whitelist", whitelist]
+    for key, flag in (("relay_all_peer_rpc", "--relay-all-peer-rpc"),
+                      ("p2p_only", "--p2p-only"), ("lazy_p2p", "--lazy-p2p"),
+                      ("disable_p2p", "--disable-p2p"), ("need_p2p", "--need-p2p"),
+                      ("disable_udp_hole_punching", "--disable-udp-hole-punching"),
+                      ("disable_tcp_hole_punching", "--disable-tcp-hole-punching"),
+                      ("disable_sym_hole_punching", "--disable-sym-hole-punching"),
+                      ("disable_upnp", "--disable-upnp"),
+                      ("disable_relay_kcp", "--disable-relay-kcp"),
+                      ("disable_relay_quic", "--disable-relay-quic"),
+                      ("enable_relay_foreign_network_kcp", "--enable-relay-foreign-network-kcp"),
+                      ("enable_relay_foreign_network_quic", "--enable-relay-foreign-network-quic")):
+        if node.get(key):
+            a.append(flag)
+    for key, flag in (("foreign_relay_bps_limit", "--foreign-relay-bps-limit"),
+                      ("instance_recv_bps_limit", "--instance-recv-bps-limit")):
+        try:
+            val = int(node.get(key) or 0)
+        except (TypeError, ValueError):
+            val = 0
+        if val > 0:
+            a += [flag, str(val)]
+
+    # 安全（private-mode / secure-mode 是必填值参数，必须显式给 true）
+    if node.get("private_mode"):
+        a += ["--private-mode", "true"]
+    if node.get("secure_mode"):
+        a += ["--secure-mode", "true"]
+    if node.get("disable_encryption"):
+        a.append("--disable-encryption")
+    ea = _str(node, "encryption_algorithm")
+    if ea:
+        a += ["--encryption-algorithm", ea]
+
+    # 协议与性能
+    comp = _str(node, "compression")
+    if comp:
+        a += ["--compression", comp]
+    if node.get("multi_thread"):
+        a.append("--multi-thread")
+        try:
+            cnt = int(node.get("multi_thread_count") or 0)
+        except (TypeError, ValueError):
+            cnt = 0
+        if cnt > 2:
+            a += ["--multi-thread-count", str(cnt)]
+    for key, flag in (("disable_ipv6", "--disable-ipv6"),
+                      ("use_smoltcp", "--use-smoltcp"),
+                      ("enable_kcp_proxy", "--enable-kcp-proxy"),
+                      ("disable_kcp_input", "--disable-kcp-input"),
+                      ("enable_quic_proxy", "--enable-quic-proxy"),
+                      ("disable_quic_input", "--disable-quic-input"),
+                      ("ipv6_public_addr_provider", "--ipv6-public-addr-provider"),
+                      ("ipv6_public_addr_auto", "--ipv6-public-addr-auto")):
+        if node.get(key):
+            a.append(flag)
+    pfx = _str(node, "ipv6_public_addr_prefix")
+    if pfx:
+        a += ["--ipv6-public-addr-prefix", pfx]
+    try:
+        mtu = int(node.get("mtu") or 0)
+    except (TypeError, ValueError):
+        mtu = 0
+    if mtu > 0:
+        a += ["--mtu", str(mtu)]
+
+    # 端口白名单 / STUN
+    for key, flag in (("tcp_whitelist", "--tcp-whitelist"),
+                      ("udp_whitelist", "--udp-whitelist"),
+                      ("stun_servers", "--stun-servers"),
+                      ("stun_servers_v6", "--stun-servers-v6")):
+        vals = _list(node, key)
+        if vals:
+            a += [flag] + vals
+
+    # 管理
+    a += ["--rpc-portal", rpc]
+    rw = _str(node, "rpc_portal_whitelist")
+    if rw:
+        a += ["--rpc-portal-whitelist", rw]
+
     for x in (node.get("extra_args") or []):
-        a.append(str(x))
+        x = str(x).strip()
+        if x:
+            a.append(x)
     return a
+
+
+def write_toml(node):
+    """把官方 TOML 配置写到 data/custom.toml（可能含密钥，权限 600）。"""
+    toml = str(node.get("config_toml") or "")
+    os.makedirs(os.path.dirname(TOML_FILE), exist_ok=True)
+    tmp = TOML_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(toml if toml.endswith("\n") else toml + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, TOML_FILE)
 
 
 def write_args(node):
     os.makedirs(os.path.dirname(ARGS), exist_ok=True)
+    if str(node.get("config_toml") or "").strip():
+        write_toml(node)
+    else:
+        try:
+            os.remove(TOML_FILE)
+        except OSError:
+            pass
     with open(ARGS, "w", encoding="utf-8") as f:
         f.write("\n".join(gen_args(node)) + "\n")
+
+
+def check_node(node):
+    """用 easytier-core --check-config 校验参数/TOML，返回 (ok, 输出)。"""
+    try:
+        if str(node.get("config_toml") or "").strip():
+            write_toml(node)
+        p = subprocess.Popen([CORE, "--check-config"] + gen_args(node),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = p.communicate(timeout=20)[0].decode("utf-8", "replace")
+        return p.returncode == 0, out.strip()
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
 
 
 # ----------------------------------------------------------------- /proc

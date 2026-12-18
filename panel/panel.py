@@ -134,7 +134,10 @@ def et_cfg(key, default=""):
 
 
 def relay_installed():
-    return os.path.isfile(os.path.join(ET_HOME, "bin", "easytier-core"))
+    # 只认「ams 装过」：配置 + 二进制都在。否则残留的 easytier-core 会让插件误判为已安装，
+    # 面板既不让重装、菜单又打不开（中途失败后常见）。
+    return (os.path.isfile(ET_ENV_FILE)
+            and os.path.isfile(os.path.join(ET_HOME, "bin", "easytier-core")))
 
 
 def relay_module():
@@ -297,10 +300,119 @@ def relay_conf_payload():
     return out
 
 
-ALLOWED_NODE_KEYS = {
-    "hostname", "machine_id", "port", "listen_tcp", "listen_udp", "network_name",
-    "network_secret", "relay_network_whitelist", "rpc_portal", "extra_args",
+NODE_BOOL_KEYS = {
+    "listen_tcp", "listen_udp", "dhcp", "no_tun", "no_listener", "proxy_forward_by_system",
+    "enable_exit_node", "latency_first", "accept_dns", "private_mode", "secure_mode",
+    "relay_all_peer_rpc", "p2p_only", "lazy_p2p", "disable_p2p", "need_p2p",
+    "disable_udp_hole_punching", "disable_tcp_hole_punching", "disable_sym_hole_punching",
+    "disable_upnp", "disable_encryption", "multi_thread", "disable_ipv6", "use_smoltcp",
+    "enable_kcp_proxy", "disable_kcp_input", "enable_quic_proxy", "disable_quic_input",
+    "disable_relay_kcp", "disable_relay_quic", "enable_relay_foreign_network_kcp",
+    "enable_relay_foreign_network_quic", "ipv6_public_addr_provider", "ipv6_public_addr_auto",
 }
+NODE_INT_KEYS = {"port", "multi_thread_count", "mtu", "foreign_relay_bps_limit",
+                 "instance_recv_bps_limit"}
+NODE_LIST_KEYS = {"listeners", "mapped_listeners", "peers", "proxy_networks", "manual_routes",
+                  "exit_nodes", "port_forward", "tcp_whitelist", "udp_whitelist",
+                  "stun_servers", "stun_servers_v6", "extra_args"}
+NODE_STR_KEYS = {
+    "hostname", "machine_id", "instance_name", "network_name", "network_secret",
+    "ipv4", "ipv6", "external_node", "default_protocol", "vpn_portal", "socks5",
+    "tld_dns_zone", "local_private_key", "local_public_key", "credential", "credential_file",
+    "relay_network_whitelist", "encryption_algorithm", "compression", "dev_name",
+    "rpc_portal", "rpc_portal_whitelist", "ipv6_public_addr_prefix", "mode",
+}
+ALLOWED_NODE_KEYS = (NODE_BOOL_KEYS | NODE_INT_KEYS | NODE_LIST_KEYS | NODE_STR_KEYS
+                     | {"config_toml"})
+
+RE_CIDR = re.compile(r"^[0-9A-Fa-f:.]{1,64}(/[0-9]{1,3})?$")
+RE_PEER = re.compile(r"^(tcp|udp|ws|wss|quic|wg|ring|http|https)://[^\s]{1,200}$")
+
+
+def cidr_ok(cidr):
+    """网段校验：IPv4 每段 0-255、掩码 ≤32；IPv6 只做字符与掩码 ≤128 的宽松校验。"""
+    if not RE_CIDR.match(cidr or ""):
+        return False
+    addr, _, mask = cidr.partition("/")
+    if ":" in addr:
+        return not mask or 0 <= int(mask) <= 128
+    parts = addr.split(".")
+    if len(parts) != 4 or any(not p.isdigit() or not 0 <= int(p) <= 255 for p in parts):
+        return False
+    return not mask or 0 <= int(mask) <= 32
+
+
+def node_validate(node):
+    """校验并规范化前端提交的组网字段，非法直接抛 ValueError（不让坏配置落盘）。"""
+    out = {}
+    for key, val in node.items():
+        if key not in ALLOWED_NODE_KEYS:
+            continue
+        if key in NODE_BOOL_KEYS:
+            out[key] = bool(val)
+        elif key in NODE_INT_KEYS:
+            try:
+                num = int(str(val).strip() or 0)
+            except (TypeError, ValueError):
+                raise ValueError("%s 必须是整数" % key)
+            if key == "port" and not 1 <= num <= 65535:
+                raise ValueError("中继端口无效")
+            if key == "mtu" and not 0 <= num <= 65535:
+                raise ValueError("MTU 必须在 1-65535 之间")
+            if num < 0:
+                raise ValueError("%s 不能为负数" % key)
+            out[key] = num
+        elif key in NODE_LIST_KEYS:
+            if isinstance(val, str):
+                val = [x for x in re.split(r"[\s,]+", val) if x]
+            if not isinstance(val, list) or len(val) > 64:
+                raise ValueError("%s 必须是数组（最多 64 项）" % key)
+            items = []
+            for x in val:
+                x = str(x).strip()
+                if not x:
+                    continue
+                if "\n" in x or len(x) > 300:
+                    raise ValueError("%s 里有非法条目" % key)
+                items.append(x)
+            out[key] = items
+        elif key == "config_toml":
+            val = str(val)
+            if len(val) > 65536:
+                raise ValueError("TOML 配置过大（上限 64KB）")
+            out[key] = val
+        else:
+            out[key] = str(val)[:300].strip()
+    if out.get("mode") not in (None, "", "relay", "custom"):
+        raise ValueError("组网模式只能是 relay 或 custom")
+    if out.get("ipv4") and not cidr_ok(out["ipv4"]):
+        raise ValueError("虚拟 IPv4 格式不正确，例如 10.144.144.1 或 10.144.144.1/24")
+    if out.get("ipv6") and not RE_CIDR.match(out["ipv6"]):
+        raise ValueError("虚拟 IPv6 格式不正确")
+    if out.get("socks5") and not re.match(r"^[0-9]{1,5}$", out["socks5"]):
+        raise ValueError("Socks5 端口必须是 1-65535 的数字")
+    if out.get("socks5") and not 1 <= int(out["socks5"]) <= 65535:
+        raise ValueError("Socks5 端口必须是 1-65535 的数字")
+    for key in ("proxy_networks", "manual_routes"):
+        for item in out.get(key) or []:
+            if not cidr_ok(item):
+                raise ValueError("%s 里的「%s」不是合法网段" % (key, item))
+    for key in ("peers",):
+        for item in out.get(key) or []:
+            if not RE_PEER.match(item):
+                raise ValueError("对端地址要带协议，例如 tcp://1.2.3.4:11010")
+    ext = out.get("external_node")
+    if ext and not (RE_PEER.match(ext) or re.match(r"^[A-Za-z0-9._-]+(:[0-9]{1,5})?$", ext)):
+        raise ValueError("公共节点地址格式不正确")
+    for key in ("listeners", "mapped_listeners"):
+        for item in out.get(key) or []:
+            if not (re.match(r"^[0-9]{1,5}$", item) or re.match(r"^[a-z]{2,6}://", item)
+                    or re.match(r"^[a-z]{2,6}:[0-9]{1,5}$", item)):
+                raise ValueError("%s 里的「%s」不是合法监听地址" % (key, item))
+    for item in out.get("port_forward") or []:
+        if not re.match(r"^(tcp|udp)://[^\s/]+/[^\s]+$", item):
+            raise ValueError("端口转发格式示例：udp://0.0.0.0:12345/10.126.126.1:23456")
+    return out
 
 
 def relay_save(body):
@@ -313,22 +425,7 @@ def relay_save(body):
     node = body.get("node") or {}
     if not isinstance(node, dict):
         raise ValueError("node 必须是对象")
-    for key, val in node.items():
-        if key not in ALLOWED_NODE_KEYS:
-            continue
-        if key == "port":
-            val = int(str(val).strip() or 0)
-            if not 1 <= val <= 65535:
-                raise ValueError("中继端口无效")
-        elif key in ("listen_tcp", "listen_udp"):
-            val = bool(val)
-        elif key == "extra_args":
-            if not isinstance(val, list) or len(val) > 32:
-                raise ValueError("extra_args 必须是数组（最多 32 项）")
-            val = [str(x)[:200] for x in val]
-        else:
-            val = str(val)[:200]
-        conf["node"][key] = val
+    conf["node"].update(node_validate(node))
     if "listen_port" in body:
         port = int(str(body["listen_port"]).strip() or 0)
         if not 1 <= port <= 65535:
@@ -349,7 +446,32 @@ def relay_save(body):
             conf.pop("password", None)
     mod.save_conf(conf)
     mod.write_args(conf["node"])
-    return {"ok": True, "args": mod.gen_args(conf["node"]), "note": "已保存，重启核心后生效"}
+    res = {"ok": True, "args": mod.gen_args(conf["node"]),
+           "note": "已保存，重启核心后生效"}
+    if body.get("apply"):
+        # 保存并重启：真起一遍才知道参数对不对，失败时把退出信息带回面板
+        try:
+            pid, _ = mod.find_pid(mod.CORE)
+            if pid:
+                os.kill(pid, 15)
+                for _ in range(60):
+                    time.sleep(0.25)
+                    if not mod.find_pid(mod.CORE)[0]:
+                        break
+            subprocess.Popen(["bash", os.path.join(ET_HOME, "start.sh")],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
+            # 建 TUN / 起网络可能要几秒，轮询而不是固定 sleep
+            np = 0
+            for _ in range(40):
+                time.sleep(0.5)
+                np, _ = mod.find_pid(mod.CORE)
+                if np:
+                    break
+            res["core_up"] = bool(np)
+            res["note"] = "已保存并重启，核心运行中" if np else "已保存但核心未起来，请查看日志"
+        except Exception as exc:  # noqa: BLE001
+            res["note"] = "已保存，但重启失败：%s" % exc
+    return res
 
 
 def relay_action(do):
@@ -2621,11 +2743,14 @@ pre{background:var(--pre);border:1px solid var(--line);border-radius:10px;paddin
 .proto input[type=checkbox]{width:16px;height:16px;accent-color:#2563eb}
 .proto .name{flex:1;font-size:12px}
 .proto input[type=number]{width:76px;padding:5px 7px;border-radius:6px;border:1px solid var(--line);background:var(--input);color:var(--text);font-size:12px}
-.field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px}
-.field label{font-size:12px;color:var(--muted)}
-.field input,.field select{max-width:420px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);color:var(--text);font:inherit;line-height:1.55}
-select{font:inherit;line-height:1.55;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);color:var(--text);max-width:100%}
-select:focus,input:focus{outline:none;border-color:var(--blue)}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px;min-width:0}
+.field label{font-size:12px;color:var(--muted);line-height:1.4}
+.field input,.field select{margin-top:auto;width:100%;max-width:420px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);color:var(--text);font:inherit;line-height:1.55;box-sizing:border-box}
+.field input[type=checkbox]{width:16px;height:16px;margin:0;padding:0;accent-color:#2563eb}
+select{font:inherit;line-height:1.55;padding:8px 32px 8px 10px;border-radius:8px;border:1px solid var(--line);background-color:var(--input);color:var(--text);max-width:100%;-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+select:hover{border-color:var(--muted)}
+select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.16)}
+select option{background:var(--card);color:var(--text)}
 h2{font-size:15px;margin:0 0 12px}
 h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:uppercase;letter-spacing:.5px}
 .toast{position:fixed;right:16px;bottom:16px;background:var(--toast-bg);border:1px solid var(--toast-bd);color:var(--toast-fg);box-shadow:0 8px 24px rgba(15,23,42,.14);padding:10px 14px;border-radius:9px;font-size:12px;opacity:0;transform:translateY(8px);transition:.2s;z-index:20;max-width:70vw}
@@ -2747,13 +2872,15 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <h3 class="sec">进程</h3>
     <table><thead><tr><th>进程</th><th>状态</th><th>PID</th><th>内存</th><th>已运行</th></tr></thead><tbody id="etProcRows"></tbody></table>
 
-    <h3 class="sec">中继参数</h3>
+    <h3 class="sec">组网配置</h3>
+    <p class="small muted">中继模式只转发流量、不建 TUN；自定义组网可分配虚拟 IP、代理网段、接入对端，表单覆盖 easytier-core 官方全部组网参数；也可直接贴官方 TOML。</p>
     <div class="grid">
+      <div class="field"><label>组网模式</label><select id="etMode"><option value="relay">中继（仅转发，默认）</option><option value="custom">自定义组网（建 TUN / 分配 IP）</option></select></div>
       <div class="field"><label>主机名</label><input id="etHost"></div>
       <div class="field"><label>网络名称</label><input id="etNetName"></div>
       <div class="field"><label>网络密钥</label><input id="etNetSecret" type="password" autocomplete="new-password" placeholder="留空不修改"></div>
       <div class="field"><label>转发白名单</label><input id="etWhitelist" placeholder="* 或 net1,net2"></div>
-      <div class="field"><label>中继端口（TCP+UDP）</label><input id="etPort" type="number" min="1" max="65535"></div>
+      <div class="field"><label>监听端口（TCP+UDP）</label><input id="etPort" type="number" min="1" max="65535"></div>
       <div class="field"><label>RPC 端口</label><input id="etRpc" placeholder="127.0.0.1:15888"></div>
       <div class="field"><label>对外域名（接入模板用）</label><input id="etPublicDomain" placeholder="例如 relay.example.com"></div>
       <div class="field"><label>对外 IP（接入模板用）</label><input id="etPublicIp" placeholder="可留空"></div>
@@ -2762,7 +2889,16 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <div class="row">
       <label class="small muted"><input type="checkbox" id="etTcp" style="width:14px;height:14px;vertical-align:-2px"> 监听 TCP</label>
       <label class="small muted"><input type="checkbox" id="etUdp" style="width:14px;height:14px;vertical-align:-2px"> 监听 UDP</label>
+      <label class="small muted"><input type="checkbox" id="etNoTun" style="width:14px;height:14px;vertical-align:-2px"> 不创建 TUN（仅转发）</label>
+    </div>
+    <div id="etAdv"></div>
+    <details style="margin-top:10px"><summary class="small muted">高级：官方 TOML 配置（填写后优先于上面的表单）</summary>
+      <p class="small muted">直接粘贴 easytier-core 官方配置文件全文；留空则使用表单参数。保存时会写入 data/custom.toml（600）并以 --config-file 启动。</p>
+      <textarea id="etToml" rows="12" spellcheck="false" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px"></textarea>
+    </details>
+    <div class="row">
       <button class="primary" id="etSave">保存参数</button>
+      <button class="mini" id="etApply">保存并重启</button>
       <span class="small muted">保存后需重启核心生效</span>
     </div>
 
@@ -3462,6 +3598,127 @@ async function loadRelayDetail(){
   $("#etConnRows").innerHTML=(d.conns||[]).map(r=>`<tr><td>${esc(r.remote)}</td><td>${esc(r.state)}</td><td>${esc(r.local)}</td></tr>`).join("")||`<tr><td colspan="3" class="muted">此刻没有连到中继端口的 TCP 连接</td></tr>`;
   $("#etProcRows").innerHTML=(d.processes||[]).map(r=>`<tr><td>${esc(r.name)}</td><td><span class="dot ${r.up?"ok":"bad"}"></span>${r.up?"运行中":"未运行"}</td><td>${esc(r.pid||"-")}</td><td>${esc(r.rss||"-")}</td><td>${esc(r.uptime?fmtDur(r.uptime):"-")}</td></tr>`).join("")||`<tr><td colspan="5" class="muted">-</td></tr>`;
 }
+const ET_ADV=[
+ ["虚拟 IP 与网段",[
+  ["ipv4","虚拟 IPv4","text","10.144.144.1 或 10.144.144.1/24"],
+  ["ipv6","虚拟 IPv6","text","fd00::1/64"],
+  ["dhcp","自动分配 IP（DHCP）","check"],
+  ["dev_name","TUN 网卡名","text","easytier0"],
+  ["mtu","MTU","number","1360"],
+  ["proxy_networks","子网代理网段","list","10.168.1.0/24,10.168.99.0/24"],
+  ["proxy_forward_by_system","代理网段由系统内核转发","check"],
+  ["manual_routes","手动路由网段","list","192.168.0.0/16"],
+  ["exit_nodes","出口节点虚拟 IP","list","10.144.144.1"],
+  ["enable_exit_node","允许本机作为出口节点","check"],
+  ["latency_first","延迟优先选路","check"],
+  ["use_smoltcp","使用 smoltcp 栈","check"]
+ ]],
+ ["对端与发现",[
+  ["peers","初始对端","list","tcp://1.2.3.4:11010 udp://5.6.7.8:11010"],
+  ["external_node","公共共享节点","text","tcp://public.easytier.top:11010"],
+  ["no_listener","不监听任何端口","check"],
+  ["listeners","自定义监听地址","list","tcp://0.0.0.0:11010 ws://0.0.0.0:11011"],
+  ["mapped_listeners","公网映射地址","list","tcp://1.2.3.4:11223"],
+  ["default_protocol","默认连接协议","select",["tcp","udp","ws","wss","quic","wg"]],
+  ["instance_name","实例名","text","default"]
+ ]],
+ ["穿透与中继",[
+  ["relay_all_peer_rpc","转发所有对端 RPC","check"],
+  ["p2p_only","仅 P2P 直连","check"],
+  ["lazy_p2p","按需建立 P2P","check"],
+  ["disable_p2p","禁用自动 P2P","check"],
+  ["need_p2p","主动要求对端建 P2P","check"],
+  ["disable_udp_hole_punching","禁用 UDP 打洞","check"],
+  ["disable_tcp_hole_punching","禁用 TCP 打洞","check"],
+  ["disable_sym_hole_punching","禁用对称 NAT 打洞","check"],
+  ["disable_upnp","禁用 UPnP 端口映射","check"],
+  ["disable_relay_kcp","禁止转发 KCP","check"],
+  ["disable_relay_quic","禁止转发 QUIC","check"],
+  ["enable_relay_foreign_network_kcp","允许转发外网 KCP","check"],
+  ["enable_relay_foreign_network_quic","允许转发外网 QUIC","check"],
+  ["foreign_relay_bps_limit","外网转发限速（B/s）","number","0 = 不限"],
+  ["instance_recv_bps_limit","实例总收速限（B/s）","number","0 = 不限"]
+ ]],
+ ["协议与性能",[
+  ["compression","压缩算法","select",["none","zstd"]],
+  ["multi_thread","多线程运行时","check"],
+  ["multi_thread_count","线程数","number","> 2 生效"],
+  ["disable_ipv6","禁用 IPv6","check"],
+  ["enable_kcp_proxy","KCP 代理 TCP","check"],
+  ["disable_kcp_input","禁止他人用 KCP 连本机","check"],
+  ["enable_quic_proxy","QUIC 代理 TCP","check"],
+  ["disable_quic_input","禁止他人用 QUIC 连本机","check"],
+  ["tcp_whitelist","TCP 端口白名单","list","80,8000-9000"],
+  ["udp_whitelist","UDP 端口白名单","list","53,5000-6000"],
+  ["stun_servers","STUN 服务器","list","stun.miwifi.com"],
+  ["stun_servers_v6","IPv6 STUN 服务器","list",""],
+  ["ipv6_public_addr_provider","共享本机公网 IPv6","check"],
+  ["ipv6_public_addr_auto","自动获取公网 IPv6","check"],
+  ["ipv6_public_addr_prefix","公网 IPv6 前缀","text","2001:db8::/64"]
+ ]],
+ ["安全与凭据",[
+  ["private_mode","私有模式（校验网络密钥）","check"],
+  ["secure_mode","安全模式","check"],
+  ["disable_encryption","关闭加密","check"],
+  ["encryption_algorithm","加密算法","select",["xor","aes-gcm","aes-256-gcm","chacha20"]],
+  ["local_private_key","本机私钥","text","留空自动生成"],
+  ["local_public_key","本机公钥","text",""],
+  ["credential","入网凭据","text","base64 私钥，可替代网络密钥"],
+  ["credential_file","凭据存储文件","text","/opt/ams/easytier/data/credential"],
+  ["rpc_portal_whitelist","RPC 访问白名单","text","127.0.0.1,::1"]
+ ]],
+ ["对外入口与 DNS",[
+  ["vpn_portal","VPN Portal","text","wg://0.0.0.0:11010/10.14.14.0/24"],
+  ["socks5","Socks5 端口","number","1080"],
+  ["port_forward","端口转发","list","udp://0.0.0.0:12345/10.126.126.1:23456"],
+  ["accept_dns","启用 Magic DNS","check"],
+  ["tld_dns_zone","Magic DNS 顶级域","text","et.net."]
+ ]]
+];
+const ET_LIST_KEYS=/^(peers|listeners|mapped_listeners|proxy_networks|manual_routes|exit_nodes|port_forward|tcp_whitelist|udp_whitelist|stun_servers|stun_servers_v6)$/;
+const ET_SECRET_KEYS=/^(local_private_key|local_public_key|credential)$/;
+function etAdvRender(){
+  const box=$("#etAdv");
+  if(!box||box.dataset.done)return;
+  box.dataset.done="1";
+  box.innerHTML=ET_ADV.map(([sec,fields])=>
+    `<details class="card" style="margin-top:8px"><summary style="cursor:pointer"><b>${esc(sec)}</b></summary><div class="grid" style="margin-top:8px">`+
+    fields.map(([k,label,type,ph])=>{
+      const id="eta_"+k;
+      if(type==="check")return `<label class="small muted" style="display:flex;align-items:center;gap:6px;padding-top:18px"><input type="checkbox" id="${id}" style="width:14px;height:14px">${esc(label)}</label>`;
+      if(type==="select"){
+        const opts=(Array.isArray(ph)?ph:[]).map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("");
+        return `<div class="field"><label>${esc(label)}</label><select id="${id}"><option value="">默认</option>${opts}</select></div>`;
+      }
+      const t=type==="number"?"number":"text";
+      return `<div class="field"><label>${esc(label)}</label><input id="${id}" type="${t}" placeholder="${esc(ph||"")}"></div>`;
+    }).join("")+`</div></details>`).join("");
+}
+function etAdvFill(n){
+  etAdvRender();
+  ET_ADV.forEach(([sec,fields])=>fields.forEach(([k,label,type])=>{
+    const el=$("#eta_"+k); if(!el)return;
+    const v=n[k];
+    if(type==="check")el.checked=!!v;
+    else if(type==="select")el.value=v||"";
+    else if(Array.isArray(v))el.value=v.join(" ");
+    else el.value=(v===undefined||v===null)?"":v;
+  }));
+}
+function etAdvCollect(){
+  const o={};
+  ET_ADV.forEach(([sec,fields])=>fields.forEach(([k,label,type])=>{
+    const el=$("#eta_"+k); if(!el)return;
+    const v=(el.value||"").trim();
+    if(type==="check"){o[k]=el.checked;return;}
+    if(type==="number"){o[k]=v?parseInt(v,10)||0:0;return;}
+    if(type==="select"){o[k]=v;return;}
+    if(ET_LIST_KEYS.test(k)){o[k]=v?v.split(/[\s,]+/).filter(Boolean):[];return;}
+    if(ET_SECRET_KEYS.test(k)&&!v)return;
+    o[k]=v;
+  }));
+  return o;
+}
 async function loadRelayConfig(){
   let d;try{d=await api("/api/relay/config");}catch(e){return;}
   const c=d.config||{},n=c.node||{};
@@ -3471,6 +3728,10 @@ async function loadRelayConfig(){
   $("#etPublicDomain").value=c.public_domain||"";$("#etPublicIp").value=c.public_ip||"";
   $("#etExtra").value=(n.extra_args||[]).join(" ");
   $("#etTcp").checked=n.listen_tcp!==false;$("#etUdp").checked=n.listen_udp!==false;
+  $("#etMode").value=n.mode==="custom"?"custom":"relay";
+  $("#etNoTun").checked=!!n.no_tun;
+  $("#etToml").value=n.config_toml||"";
+  etAdvFill(n);
   $("#etArgs").textContent=(d.args||[]).join(" ");
   const tpl=d.templates||[];
   $("#etTemplates").innerHTML=tpl.length?tpl.map(t=>`<div class="linkbox"><span class="small" style="width:190px">${esc(t.label)}</span><input readonly value="${esc(t.cmd)}"><button class="mini" data-tpl="${esc(t.cmd)}">复制</button></div>`).join(""):
@@ -3488,16 +3749,25 @@ $("#etStart").onclick=()=>relayAction("start");
 $("#etRestart").onclick=()=>relayAction("restart");
 $("#etStop").onclick=()=>relayAction("stop");
 $("#etRefresh").onclick=loadRelay;
-$("#etSave").onclick=async()=>{
-  const body={node:{hostname:$("#etHost").value.trim(),network_name:$("#etNetName").value.trim(),
-      relay_network_whitelist:$("#etWhitelist").value.trim(),port:$("#etPort").value,
-      rpc_portal:$("#etRpc").value.trim(),listen_tcp:$("#etTcp").checked,listen_udp:$("#etUdp").checked,
-      extra_args:$("#etExtra").value.trim()?$("#etExtra").value.trim().split(/\s+/):[]},
-    public_domain:$("#etPublicDomain").value.trim(), public_ip:$("#etPublicIp").value.trim()};
-  if($("#etNetSecret").value)body.node.network_secret=$("#etNetSecret").value;
-  try{const r=await api("/api/relay/config",{method:"POST",body});toast(r.note||"已保存");$("#etArgs").textContent=(r.args||[]).join(" ");$("#etNetSecret").value="";loadRelayConfig();}
-  catch(e){toast("保存失败："+e.message);}
-};
+async function etSave(apply){
+  const node=Object.assign({}, etAdvCollect(), {
+    mode:$("#etMode").value, hostname:$("#etHost").value.trim(), network_name:$("#etNetName").value.trim(),
+    relay_network_whitelist:$("#etWhitelist").value.trim(), port:$("#etPort").value,
+    rpc_portal:$("#etRpc").value.trim(), listen_tcp:$("#etTcp").checked, listen_udp:$("#etUdp").checked,
+    no_tun:$("#etNoTun").checked, config_toml:$("#etToml").value,
+    extra_args:$("#etExtra").value.trim()?$("#etExtra").value.trim().split(/\s+/):[]});
+  if($("#etNetSecret").value)node.network_secret=$("#etNetSecret").value;
+  const body={node,public_domain:$("#etPublicDomain").value.trim(),public_ip:$("#etPublicIp").value.trim()};
+  if(apply)body.apply=true;
+  try{
+    const r=await api("/api/relay/config",{method:"POST",body});
+    toast(r.note||"已保存");$("#etArgs").textContent=(r.args||[]).join(" ");$("#etNetSecret").value="";
+    loadRelayConfig();
+    if(apply)setTimeout(loadRelay,1500);
+  }catch(e){toast("保存失败："+e.message);}
+}
+$("#etSave").onclick=()=>etSave(false);
+$("#etApply").onclick=()=>etSave(true);
 $("#etHealthBtn").onclick=async()=>{
   $("#etHealthMeta").textContent="检查中…";
   try{

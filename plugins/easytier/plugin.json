@@ -1,9 +1,9 @@
 {
   "id": "easytier",
   "name": "EasyTier 中继",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "category": "network",
-  "description": "自建 P2P 组网中继，面板内置概览、对端、路由、模板与自检",
+  "description": "自建 P2P 组网中继，支持中继/自定义组网双模式，覆盖官方全部组网参数与官方 TOML 配置",
   "probe": {
     "kind": "easytier"
   },
@@ -96,7 +96,11 @@
   "capabilities": [
     "虚拟组网",
     "子网代理",
-    "中继与客户端一体"
+    "中继与节点一体",
+    "自定义虚拟 IP / DHCP",
+    "对端发现与打洞策略",
+    "出口节点与端口转发",
+    "官方 TOML 直传"
   ],
   "conflicts": []
 }
