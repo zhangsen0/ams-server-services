@@ -945,7 +945,7 @@ def _env_write(path, data):
 
 def _apply_settings_values(conf, form):
     """节点类插件的参数回填：协议/端口/名称/argo/warp 全部来自 nodes.env。"""
-    protos = [x for x in (conf.get("AMS_PROTOCOLS") or "").split() if x]
+    protos = conf_words(conf.get("AMS_PROTOCOLS"))
     ports = {p["key"]: p["port"] for p in _ports_pairs(conf.get("AMS_PORTS"))}
     vals = {
         "protocols": protos,
@@ -1136,6 +1136,12 @@ def _svc_state(name):
     return service_state(svc)
 
 
+def conf_words(raw):
+    """nodes.env 的 AMS_PROTOCOLS / AMS_PORTS 由 ams 用 printf %q 落盘，
+    空格会写成「反斜杠+空格」、行尾还带一个反斜杠，读的时候统一还原成空格再拆。"""
+    return [x for x in (raw or "").replace("\\", " ").split() if x]
+
+
 def _ports_pairs(raw):
     """解析 AMS_PORTS：ams 用 printf %q 落盘，空格会写成反斜杠+空格，
     所以先去掉转义反斜杠，再按空白拆成 key=port。"""
@@ -1152,7 +1158,7 @@ def _ports_pairs(raw):
 
 def nodes_state():
     conf = read_conf()
-    protos = [x for x in (conf.get("AMS_PROTOCOLS") or "").split() if x]
+    protos = conf_words(conf.get("AMS_PROTOCOLS"))
     xr, sb = _svc_state("xr"), _svc_state("sb")
     running = bool(xr["pid"] or sb["pid"])
     installed = bool(protos) or bool(xr["rss_kb"] or sb["rss_kb"])

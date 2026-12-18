@@ -157,6 +157,12 @@ code=$(post_api /api/plugin/settings '{"name":"bbr","values":{"cong":"nope"}}')
 code=$(post_api /api/plugin/settings '{"name":"nodes","values":{}}')
 [[ "$code" == "400" ]] && echo "ok   无 settings 声明的插件被拒（400）" || { echo "FAIL 无 settings 未拒（$code）"; fail=1; }
 
+# nodes.env 里的协议由 ams 用 printf %q 落盘（带反斜杠），面板回填时必须还原
+printf "AMS_PROTOCOLS='vlpt\\ vmpt\\'\nAMS_PORTS='vlpt=29401\\ vmpt=29404\\'\n" > "$TMP/conf/nodes.env"
+nsp=$(api_get "/api/plugin/settings?id=nodes" | json "','.join(d['values']['protocols'])")
+[[ "$nsp" == "vlpt,vmpt" ]] && echo "ok   nodes 协议反斜杠还原（vlpt,vmpt）" || { echo "FAIL nodes 协议还原：$nsp"; fail=1; }
+printf "AMS_PROTOCOLS='hypt'\nAMS_PORTS='hypt=25683'\nAMS_NAME=''\nAMS_ARGO=''\nAMS_WARP=''\n" > "$TMP/conf/nodes.env"
+
 # 节点插件参数编辑：kind=apply，表单复用安装表单，保存即重建
 nsk=$(api_get "/api/plugin/settings?id=nodes" | json "str(d.get('kind'))+'|'+','.join(f['key'] for f in d['form'])+'|'+str('protocols' in d['values'])")
 [[ "$nsk" == "apply|protocols,uuid,name,argo,argo_domain,argo_token,warp|True" ]] \
