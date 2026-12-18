@@ -9,8 +9,10 @@ TF="$STATE/traffic.state"
 
 do_tick() {
   local rx tx prx=0 ptx=0 total_rx=0 total_tx=0 drx dtx
-  rx=$(awk -F'[: ]+' 'NR>2{s+=$2} END{printf "%d", s+0}' /proc/net/dev)
-  tx=$(awk -F'[: ]+' 'NR>2{s+=$10} END{printf "%d", s+0}' /proc/net/dev)
+  # /proc/net/dev 每行：iface: rx_bytes ... tx_bytes ...（16 列），行首有空格，
+  # 必须先去前导空格再 split，否则 $2 是接口名，统计恒为 0；lo 不计入对外流量。
+  rx=$(awk 'NR>2{gsub(/^[ \t]+/,"") ; if(split($0,a,/[ \t]+/)>=10 && a[1]!="lo:") s+=a[2]} END{printf "%d", s+0}' /proc/net/dev)
+  tx=$(awk 'NR>2{gsub(/^[ \t]+/,"") ; if(split($0,a,/[ \t]+/)>=10 && a[1]!="lo:") s+=a[10]} END{printf "%d", s+0}' /proc/net/dev)
   if [ -f "$TF" ]; then read -r prx ptx total_rx total_tx <"$TF" || true; fi
   prx=${prx:-0}; ptx=${ptx:-0}; total_rx=${total_rx:-0}; total_tx=${total_tx:-0}
   drx=$((rx - prx)); [ "$drx" -lt 0 ] && drx=$rx
