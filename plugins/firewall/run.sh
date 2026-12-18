@@ -354,10 +354,15 @@ do_apply() {
   return 0
 }
 
-auto_merge() { # 把探测到的对外端口并入 P_ALLOW，输出新增项
-  local cur det merged s added=""
+auto_merge() { # 把探测到的对外端口并入 P_ALLOW，输出新增项（基础保护端口由 safety 隐式放行，不写入）
+  local cur det="" merged s added="" safety
   cur=$(normalize_specs "$(env_get "$ENVF" P_ALLOW '')" | tr '\n' ',')
-  det=$(exposed_pairs | cut -d'|' -f1 | tr '\n' ',')
+  safety=$(safety_specs)
+  for s in $(exposed_pairs | cut -d'|' -f1); do
+    [ -n "$s" ] || continue
+    has_spec "$s" "$safety" && continue
+    det="${det}${det:+,}$s"
+  done
   for s in $(printf '%s' "$det" | tr ',' ' '); do
     has_spec "$s" "$cur" || added="${added:+$added,}$s"
   done
