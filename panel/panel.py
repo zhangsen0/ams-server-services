@@ -673,6 +673,55 @@ def read_text(path, limit=2 * 1024 * 1024):
         return ""
 
 
+def panel_env_set(key, value):
+    """原子写 /etc/ams/panel.env 的单键，保留其它行与注释（600）。"""
+    lines = []
+    found = False
+    try:
+        with open(ENV_FILE, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith(key + "="):
+                    lines.append("%s=%s\n" % (key, value))
+                    found = True
+                else:
+                    lines.append(line)
+    except OSError:
+        lines = []
+    if not found:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        lines.append("%s=%s\n" % (key, value))
+    parent = os.path.dirname(ENV_FILE)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = ENV_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.writelines(lines)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, ENV_FILE)
+
+
+def sub_base(handler):
+    """订阅对外地址：AMS_SUB_BASE 优先，否则按当前请求的 scheme+Host。**
+
+    服务器 IP 被墙时把这里指到 Cloudflare 隧道/代理域名，订阅链接才拉得到。
+    """
+    base = (load_env(ENV_FILE).get("AMS_SUB_BASE") or "").strip().rstrip("/")
+    if base:
+        return base
+    return "%s://%s" % (scheme(handler), public_host(handler))
+
+
+def sub_base_ok(value):
+    if not value:
+        return True
+    if len(value) > 200 or any(ch in value for ch in " \t\r\n\"'<>"):
+        return False
+    if "@" in value:
+        return False
+    return re.match(r"^https?://[A-Za-z0-9.\-:]+(/[A-Za-z0-9._~%\-/]*)?$", value) is not None
+
+
 def read_int(path, default=0):
     try:
         with open(path, encoding="ascii") as fh:
@@ -2592,6 +2641,23 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, sources_save(self.body_json()))
                 except ValueError as exc:
                     self.send_json(400, {"error": str(exc)})
+            elif path == "/api/settings":
+                body = self.body_json()
+                value = str(body.get("sub_base", "")).strip().rstrip("/")
+                if not sub_base_ok(value):
+                    self.send_json(400, {"error": "对外地址必须是 http(s)://域名[:端口]，不能带账号或空格"})
+                    return
+                try:
+                    panel_env_set("AMS_SUB_BASE", value)
+                except OSError as exc:
+                    self.send_json(500, {"error": "写入 panel.env 失败：%s" % exc})
+                    return
+                self.send_json(200, {
+                    "ok": True,
+                    "message": "已保存" if value else "已清空，改用当前访问地址",
+                    "sub_base": value,
+                    "sub_effective": sub_base(self),
+                })
             elif path == "/api/relay/action":
                 body = self.body_json()
                 do = str(body.get("do", ""))
@@ -2689,8 +2755,7 @@ class Handler(BaseHTTPRequestHandler):
     def nodes_payload(self):
         links = [x for x in read_text(os.path.join(AGS_HOME, "jhsub.txt")).splitlines() if x.strip()]
         uuid = read_text(os.path.join(AGS_HOME, "uuid"), 80).strip()
-        host = public_host(self)
-        base = f"{scheme(self)}://{host}/sub/{SUB_TOKEN}"
+        base = f"{sub_base(self)}/sub/{SUB_TOKEN}"
         conf = read_conf()
         try:
             updated = int(os.path.getmtime(os.path.join(AGS_HOME, "jhsub.txt")))
@@ -2731,6 +2796,8 @@ class Handler(BaseHTTPRequestHandler):
             "version": VERSION,
             "systemd": HAS_SYSTEMD,
             "sources": sources_state(),
+            "sub_base": (load_env(ENV_FILE).get("AMS_SUB_BASE") or "").strip().rstrip("/"),
+            "sub_effective": sub_base(self),
         }
         nodes_env = load_env(AMS_CONF)
         data["argo"] = {
@@ -3235,6 +3302,13 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <div class="field"><label>原密码</label><input id="oldPass" type="password" autocomplete="current-password"></div>
     <div class="field"><label>新密码（至少 8 位）</label><input id="newPass" type="password" autocomplete="new-password"></div>
     <button class="primary" id="savePass">保存</button>
+  </div>
+  <div class="card">
+    <h3>订阅对外地址</h3>
+    <p class="small muted">客户端拉取订阅用的地址。服务器 IP 被墙、或经 Cloudflare 隧道/代理访问时，填对外域名（如 <code>https://ams.example.com</code>）；留空则用浏览器当前访问的主机名。</p>
+    <div class="field"><label>对外地址</label><input id="subBase" placeholder="https://ams.example.com"></div>
+    <button class="primary" id="saveSubBase">保存</button>
+    <div class="small muted" id="subBaseHint"></div>
   </div>
   <div class="card">
     <h3>内核源</h3>
@@ -3886,8 +3960,24 @@ async function loadSettings(){
     const d=await api("/api/settings");
     $("#settingsBox").textContent=JSON.stringify(d,null,2);
     fillSources(d.sources||{});
+    const sb=$("#subBase");
+    if(sb){
+      sb.value=d.sub_base||"";
+      $("#subBaseHint").textContent="当前生效："+(d.sub_effective||"-");
+    }
   }catch(e){$("#settingsBox").textContent="读取失败："+e.message;}
 }
+async function saveSubBase(){
+  const v=($("#subBase").value||"").trim();
+  try{
+    const r=await api("/api/settings",{method:"POST",body:{sub_base:v}});
+    toast(r.message||"已保存");
+    $("#subBase").value=r.sub_base||"";
+    $("#subBaseHint").textContent="当前生效："+(r.sub_effective||"-");
+    loadNodes().catch(()=>{});
+  }catch(e){toast("保存失败："+e.message);}
+}
+$("#saveSubBase").onclick=saveSubBase;
 let SRC_CTL=null;
 function fillSources(st){
   const items=st.items||[];

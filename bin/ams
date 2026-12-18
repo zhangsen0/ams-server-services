@@ -923,18 +923,24 @@ cmd_nodes() {
 }
 
 cmd_sub() {
-    local token host scheme pub
+    local token host scheme pub base
     token="$(awk -F= '$1=="SUB_TOKEN"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
     [[ -n "$token" ]] || die "未配置订阅 Token"
-    pub="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
-    host="${pub:-${AMS_PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}}"
-    if [[ "$host" == *:* && "$host" != \[* ]]; then
-        host="[$host]"
+    # 订阅对外地址：AMS_SUB_BASE（面板「订阅对外地址」写入，含 scheme）优先
+    base="$(awk -F= '$1=="AMS_SUB_BASE"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+    base="${base%/}"
+    if [[ -z "$base" ]]; then
+        pub="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+        host="${pub:-${AMS_PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}}"
+        if [[ "$host" == *:* && "$host" != \[* ]]; then
+            host="[$host]"
+        fi
+        scheme="http"
+        base="$scheme://$host"
     fi
-    scheme="http"
-    echo "Clash:    $scheme://$host/sub/$token/clash.yaml"
-    echo "Sing-box: $scheme://$host/sub/$token/singbox.json"
-    echo "分享链接: $scheme://$host/sub/$token/links.txt"
+    echo "Clash:    $base/sub/$token/clash.yaml"
+    echo "Sing-box: $base/sub/$token/singbox.json"
+    echo "分享链接: $base/sub/$token/links.txt"
 }
 
 cmd_uninstall() {

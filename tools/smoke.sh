@@ -250,6 +250,24 @@ printf "1000 2000 5000 9000\n" > "$TMP/conf/plugins/state/traffic.state"
 trj=$(api_get /api/status | json "'%s|%s|%s' % (d['traffic'].get('installed'), d['traffic'].get('total_rx'), d['traffic'].get('every'))")
 [[ "$trj" == "True|5000|5" ]] && echo "ok   status 带 traffic 累计流量" || { echo "FAIL status.traffic：$trj"; fail=1; }
 
+# ---- 订阅对外地址（AMS_SUB_BASE） ----
+sb=$(api_get /api/settings | json "'%s|%s' % (d.get('sub_base',''), 'True' if d.get('sub_effective') else 'False')")
+[[ "$sb" == "|True" ]] && echo "ok   settings 含 sub_base / sub_effective" || { echo "FAIL settings.sub_base：$sb"; fail=1; }
+code=$(post_api /api/settings '{"sub_base":"https://ams.example.com/"}')
+sb2=$(api_get /api/settings | json "'%s|%s' % (d.get('sub_base',''), d.get('sub_effective',''))")
+[[ "$code" == "200" && "$sb2" == "https://ams.example.com|https://ams.example.com" ]] \
+  && echo "ok   订阅对外地址保存（去尾斜杠）" || { echo "FAIL 订阅对外地址保存（$code / $sb2）"; fail=1; }
+grep -q '^AMS_SUB_BASE=https://ams.example.com$' "$TMP/panel.env" && echo "ok   AMS_SUB_BASE 写入 panel.env" || { echo "FAIL AMS_SUB_BASE 未写入"; fail=1; }
+nodes_sub=$(api_get /api/nodes | json "d['subs']['clash']")
+[[ "$nodes_sub" == "https://ams.example.com/sub/smoketoken/clash.yaml" ]] && echo "ok   /api/nodes 用对外地址生成订阅" || { echo "FAIL 订阅链接：$nodes_sub"; fail=1; }
+code=$(post_api /api/settings '{"sub_base":"javascript:alert(1)"}')
+[[ "$code" == "400" ]] && echo "ok   非法对外地址被拒（400）" || { echo "FAIL 非法对外地址未拒（$code）"; fail=1; }
+code=$(post_api /api/settings '{"sub_base":"http://user:pw@ams.example.com"}')
+[[ "$code" == "400" ]] && echo "ok   带账号的对外地址被拒（400）" || { echo "FAIL 带账号地址未拒（$code）"; fail=1; }
+code=$(post_api /api/settings '{"sub_base":""}')
+sb3=$(api_get /api/settings | json "d.get('sub_base','x')")
+[[ "$code" == "200" && "$sb3" == "" ]] && echo "ok   清空对外地址回退到访问主机" || { echo "FAIL 清空对外地址（$code / $sb3）"; fail=1; }
+
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"
     exit 1

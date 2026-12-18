@@ -209,13 +209,15 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 | 节点 | 仅装 `nodes` 后出现：分享链接、Clash / Sing-box / Base64 订阅、一键复制 |
 | 日志 | 只列已安装插件的日志，可切内核与行数 |
 | EasyTier | 仅装 `easytier` 后出现：概览 / 对端 / 路由 / 流量 / 端口实测 / 连接 / 接入模板 / 自检 / 进程 / 参数 / 日志；组网配置支持中继 / 自定义组网双模式 + 官方 TOML |
-| 设置 | 改密码、**内核源（官方上游 / 自定义 / 离线，级联表单）**、运行信息 |
+| 设置 | 改密码、**内核源（官方上游 / 自定义 / 离线，级联表单）**、**订阅对外地址**、运行信息 |
 
 订阅直接由面板输出，不额外跑 httpd：
 
 ```text
-/sub/<SUB_TOKEN>/clash.yaml | singbox.json | links.txt | base64.txt
+<订阅对外地址>/sub/<SUB_TOKEN>/clash.yaml | singbox.json | links.txt | base64.txt
 ```
+
+订阅对外地址默认取浏览器访问的 scheme + Host；服务器 IP 被墙、或经 Cloudflare 隧道 / 代理域名访问时，在设置页填对外域名（写入 `/etc/ams/panel.env` 的 `AMS_SUB_BASE`，`ams sub` 同样生效），否则客户端拉订阅会连到被封的 IP。
 
 安全基线：HMAC 会话 Cookie + CSRF（所有写操作）+ 登录限速 + CSP + 无 shell 拼接 + 全量 JSON 错误。
 
