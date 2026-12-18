@@ -798,7 +798,7 @@ upgrade_apply_panel() { # root
     install -d -m 0755 "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/panel" "$PREFIX/systemd" \
         "$PREFIX/vendor/argosbx" "$PREFIX/extras/easytier" "$PREFIX/easytier"
     install -m 0755 "$root/bin/ams" "$PREFIX/bin/ams"
-    for f in "$root"/lib/*.tsv "$root"/lib/*.sh; do
+    for f in "$root"/lib/*.tsv "$root"/lib/*.sh "$root"/lib/*.py; do
         [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/lib/$(basename "$f")"
     done
     install -m 0644 "$root/panel/panel.py" "$PREFIX/panel/panel.py"
