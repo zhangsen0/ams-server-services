@@ -793,7 +793,8 @@ upgrade_apply_plugins() { # root 备份目录 [only]
         [[ -f "$d/plugin.json" || "$id" == "_shared" ]] || continue
         if [[ -n "$only" && "$id" != "$only" && "$id" != "_shared" ]]; then continue; fi
         if [[ -d "$PREFIX/plugins/$id" ]]; then
-            mv "$PREFIX/plugins/$id" "$backup/plugins/$id"
+            mv "$PREFIX/plugins/$id" "$backup/plugins/$id" 2>/dev/null ||
+                cp -a "$PREFIX/plugins/$id" "$backup/plugins/$id"
         fi
         install -d -m 0755 "$PREFIX/plugins/$id"
         cp -a "$d." "$PREFIX/plugins/$id/"
@@ -866,12 +867,14 @@ cmd_upgrade() {
     fi
     cur="$(cat "$PREFIX/VERSION" 2>/dev/null || echo dev)"
     latest="$(cat "$root/VERSION" 2>/dev/null || echo dev)"
-    if ver_newer "$latest" "$cur" || (( force )); then
-        log "面板：$cur -> $latest"
-        upgrade_apply_panel "$root"
-    else
-        log "面板已是最新（$cur）"
-        do_panel=0
+    if (( do_panel )); then
+        if ver_newer "$latest" "$cur" || (( force )); then
+            log "面板：$cur -> $latest"
+            upgrade_apply_panel "$root"
+        else
+            log "面板已是最新（$cur）"
+            do_panel=0
+        fi
     fi
     if (( do_plugins )); then
         ts="$(date +%Y%m%d-%H%M%S)"
