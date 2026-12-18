@@ -494,7 +494,7 @@ fi
 declare -a SEL_KEYS=()
 for k in $PROTOCOLS; do
     key_exists "$k" || die "未知协议：$k"
-    [[ " ${SEL_KEYS[*]} " == *" $k "* ]] || SEL_KEYS+=("$k")
+    [[ " ${SEL_KEYS[*]:-} " == *" $k "* ]] || SEL_KEYS+=("$k")
 done
 
 if [[ -n "$PORT_LIST" ]]; then
@@ -554,7 +554,7 @@ fi
     || die "UUID 格式不正确（需要 8-4-4-4-12 的十六进制）"
 
 if [[ -n "$ARGO_KEY" ]]; then
-    if [[ " ${SEL_KEYS[*]} " != *" $ARGO_KEY "* ]]; then
+    if [[ " ${SEL_KEYS[*]:-} " != *" $ARGO_KEY "* ]]; then
         warn "已保存的 Argo 协议 $ARGO_KEY 不在本次选择中，自动关闭 Argo"
         ARGO_KEY=""; ARGO_DOMAIN=""; ARGO_TOKEN=""
     fi
