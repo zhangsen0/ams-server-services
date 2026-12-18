@@ -12,8 +12,16 @@ do_apply() {
   cong=$(env_get "$ENVF" P_CONG bbr)
   qdisc=$(env_get "$ENVF" P_QDISC fq)
   rmem=$(env_get "$ENVF" P_RMEM 16777216)
-  if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
-    modprobe tcp_bbr 2>/dev/null || warn "当前内核没有 bbr，将回退到 cubic"
+  local have_bbr=0
+  grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null && have_bbr=1
+  if (( ! have_bbr )); then
+    modprobe tcp_bbr 2>/dev/null || true
+    grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null && have_bbr=1
+  fi
+  # 内核没有 bbr 时不能把 bbr 写进 sysctl（会整行失败且用户以为已生效），明确回退并用实际值写入
+  if (( ! have_bbr )) && [ "$cong" = "bbr" ]; then
+    cong=cubic
+    warn "当前内核 $(uname -r) 不支持 bbr，拥塞控制保持 cubic（其余缓冲区/队列参数照常应用）"
   fi
   if is_dry; then
     say "[dry-run] 写入 $CONF"
@@ -46,6 +54,11 @@ case "${1:-}" in
     do_apply ;;
   apply) do_apply ;;
   status)
+    if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+      say "bbr 支持：是"
+    else
+      say "bbr 支持：否（当前内核 $(uname -r) 未提供 tcp_bbr，只能 cubic）"
+    fi
     say "拥塞控制：$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)"
     say "默认队列：$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
     say "配置文件：$([ -f "$CONF" ] && echo 已写入 || echo 未写入)" ;;
