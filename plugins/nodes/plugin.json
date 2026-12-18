@@ -80,6 +80,14 @@
         "help": "固定域名必须同时有域名和 Token"
       },
       {
+        "key": "cdnym",
+        "type": "text",
+        "label": "ws/CDN 回源域名",
+        "placeholder": "例如 wsnode.example.com",
+        "pattern": "^[A-Za-z0-9.-]{1,253}$",
+        "help": "留空 = 订阅里直接用服务器 IP；填了域名（已解析到 Cloudflare）则用域名做 ws Host，IP 被墙时仍可走 CDN"
+      },
+      {
         "key": "warp",
         "type": "select",
         "label": "WARP 出站",

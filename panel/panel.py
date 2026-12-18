@@ -2316,6 +2316,14 @@ def start_apply(payload):
         cmd += ["--warp", warp]
     else:
         cmd.append("--no-warp")
+    # ws/CDN 回源域名：域名解析到 CF 时，订阅里的 ws host 用它替代服务器 IP
+    cdnym = str(payload.get("cdnym", "")).strip()
+    if cdnym:
+        if not re.match(r"^[A-Za-z0-9.-]{1,253}$", cdnym) or "." not in cdnym:
+            raise ValueError("ws/CDN 域名格式不正确")
+        cmd += ["--cdnym", cdnym]
+    else:
+        cmd.append("--no-cdnym")
 
     with JOB_LOCK:
         proc = JOB["proc"]

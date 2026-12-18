@@ -242,10 +242,11 @@ load_conf() {
     AMS_ARGO_DOMAIN="${AMS_ARGO_DOMAIN:-}"
     AMS_ARGO_TOKEN="${AMS_ARGO_TOKEN:-}"
     AMS_WARP="${AMS_WARP:-}"
+    AMS_CDNYM="${AMS_CDNYM:-}"
 }
 
 save_conf() {
-    local protocols="$1" ports="$2" uuid="$3" name="$4" argo="$5" adomain="$6" atoken="$7" warp="$8"
+    local protocols="$1" ports="$2" uuid="$3" name="$4" argo="$5" adomain="$6" atoken="$7" warp="$8" cdnym="${9:-}"
     install -d -m 0700 /etc/ams
     umask 077
     {
@@ -257,6 +258,7 @@ save_conf() {
         printf 'AMS_ARGO_DOMAIN=%q\n' "$adomain"
         printf 'AMS_ARGO_TOKEN=%q\n' "$atoken"
         printf 'AMS_WARP=%q\n' "$warp"
+        printf 'AMS_CDNYM=%q\n' "$cdnym"
     } >"$CONF"
     chmod 600 "$CONF"
 }
@@ -321,8 +323,8 @@ cmd_apply() {
     [[ -x "$VENDOR" || -f "$VENDOR" ]] || die "找不到 argosbx：$VENDOR"
 
     local protocols="" ports_arg="" uuid_arg="" name_arg=""
-    local argo_arg="" adomain_arg="" atoken_arg="" warp_arg=""
-    local dry_run=0 argo_clear=0 warp_clear=0 source_arg=""
+    local argo_arg="" adomain_arg="" atoken_arg="" warp_arg="" cdnym_arg=""
+    local dry_run=0 argo_clear=0 warp_clear=0 cdnym_clear=0 source_arg=""
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -335,6 +337,8 @@ cmd_apply() {
             --argo-domain) adomain_arg="${2:-}"; shift 2 ;;
             --argo-token)  atoken_arg="${2:-}"; shift 2 ;;
             --warp)        warp_arg="${2:-}"; warp_clear=0; shift 2 ;;
+            --cdnym)       cdnym_arg="${2:-}"; cdnym_clear=0; shift 2 ;;
+            --no-cdnym)    cdnym_clear=1; shift ;;
             --no-warp)     warp_clear=1; shift ;;
             --source)      source_arg="${2:-}"; shift 2 ;;
             --dry-run)     dry_run=1; shift ;;
@@ -406,6 +410,19 @@ cmd_apply() {
     else
         warp="${AMS_WARP:-}"
     fi
+    # CDN 回源/wss Host 域名：域名已解析到 CF 时用它替代 IP 作为订阅里的 ws host
+    local cdnym
+    if (( cdnym_clear )); then
+        cdnym=""
+    elif [[ -n "$cdnym_arg" ]]; then
+        cdnym="$cdnym_arg"
+    else
+        cdnym="${AMS_CDNYM:-}"
+    fi
+    if [[ -n "$cdnym" ]]; then
+        [[ "$cdnym" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || die "ws/CDN 域名格式不正确"
+        [[ "$cdnym" == *.* ]] || die "ws/CDN 域名需要包含点号"
+    fi
     if [[ -n "$argo" ]]; then
         [[ "$argo" == "vmpt" || "$argo" == "vwpt" || "$argo" == "vxpt" ]] || die "--argo 只支持 vmpt / vwpt / vxpt"
         [[ " $protocols " == *" $argo "* ]] || die "Argo 所用的协议 $argo 未被选中"
@@ -419,12 +436,13 @@ cmd_apply() {
     fi
 
     local envargs=(-u sub -u subid -u subpt -u agqc -u cfip -u ippz -u alns -u hyjpt -u oap
-                   -u uuid -u name -u warp -u argo -u agn -u agk)
+                   -u uuid -u name -u warp -u argo -u agn -u agk -u cdnym)
     for key in $(table_keys); do envargs+=(-u "$key"); done
     for key in $protocols; do envargs+=("$key=${chosen[$key]}"); done
     [[ -n "$uuid" ]] && envargs+=("uuid=$uuid")
     [[ -n "$name" ]] && envargs+=("name=$name")
     [[ -n "$warp" ]] && envargs+=("warp=$warp")
+    [[ -n "$cdnym" ]] && envargs+=("cdnym=$cdnym")
     if [[ -n "$argo" ]]; then
         envargs+=("argo=$argo")
         [[ -n "$adomain" ]] && envargs+=("agn=$adomain")
@@ -459,7 +477,7 @@ cmd_apply() {
         bins_stage "$kernel_source" agsbx "$need"
     fi
 
-    save_conf "$protocols" "$ports_out" "$uuid" "$name" "$argo" "$adomain" "$atoken" "$warp"
+    save_conf "$protocols" "$ports_out" "$uuid" "$name" "$argo" "$adomain" "$atoken" "$warp" "$cdnym"
 
     install -d -m 0755 "$LOG_DIR"
     log "开始部署：$protocols（内核源 $kernel_source）"
@@ -1120,6 +1138,7 @@ usage() {
             --argo vmpt [--argo-domain d --argo-token t]
             --no-argo / --no-warp 显式关闭（覆盖已保存配置）
             --warp sx
+            --cdnym host.example.com   # ws/CDN 回源 Host（订阅里用它代替 IP）
             --dry-run 只打印将执行的命令，不落盘
   status    节点与服务状态
   start|stop|restart [xr|sb|argo|panel|all]

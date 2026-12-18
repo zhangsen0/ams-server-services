@@ -167,7 +167,7 @@ printf "AMS_PROTOCOLS='hypt'\nAMS_PORTS='hypt=25683'\nAMS_NAME=''\nAMS_ARGO=''\n
 
 # 节点插件参数编辑：kind=apply，表单复用安装表单，保存即重建
 nsk=$(api_get "/api/plugin/settings?id=nodes" | json "str(d.get('kind'))+'|'+','.join(f['key'] for f in d['form'])+'|'+str('protocols' in d['values'])")
-[[ "$nsk" == "apply|protocols,uuid,name,argo,argo_domain,argo_token,warp|True" ]] \
+[[ "$nsk" == "apply|protocols,uuid,name,argo,argo_domain,argo_token,cdnym,warp|True" ]] \
     && echo "ok   nodes 参数表单（kind=apply + 安装表单复用）" \
     || { echo "FAIL nodes 参数表单：$nsk"; fail=1; }
 code=$(post_api /api/plugin/settings '{"name":"nodes","values":{"protocols":[],"ports":{}}}')
