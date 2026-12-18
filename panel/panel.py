@@ -1648,7 +1648,7 @@ def plugin_install(pid, values):
             argv = _subst_values(cmd, checked)
             if not argv:
                 continue
-            out.append("$ " + " ".join(argv))
+            out.append("$ " + mask_cmd(argv))
             if DRY_RUN:
                 out.append("[dry-run] command not executed")
                 continue
@@ -1828,6 +1828,9 @@ def job_state():
 SECRET_ARGS = {"--argo-token", "--panel-pass", "--etmgr-pass"}
 
 
+SECRET_ASSIGN = re.compile(r"^(P_[A-Z0-9_]*(?:TOKEN|PASS|SECRET)[A-Z0-9_]*)=(.+)$")
+
+
 def mask_cmd(cmd):
     """日志里隐去敏感参数值，避免 token 明文落盘。"""
     out = []
@@ -1836,6 +1839,10 @@ def mask_cmd(cmd):
         if hide:
             out.append("****")
             hide = False
+            continue
+        m = SECRET_ASSIGN.match(str(item))
+        if m:
+            out.append(m.group(1) + "=****")
             continue
         out.append(item)
         if item in SECRET_ARGS:

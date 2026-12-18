@@ -98,6 +98,17 @@ has_spec() { # spec csv
   return 1
 }
 
+specs_exclude() { # csv exclude_csv -> 逗号分隔（去掉 exclude 中已存在的项）
+  local csv=${1-} ex=${2-} out="" spec
+  local IFS=,
+  for spec in $csv; do
+    [ -n "$spec" ] || continue
+    has_spec "$spec" "$ex" && continue
+    out="${out}${out:+,}$spec"
+  done
+  printf '%s' "$out"
+}
+
 parse_spec() { # spec -> PS_LO PS_HI PS_PROTO PS_CIDR PS_FAM
   local item=${1-} rest
   PS_LO=""; PS_HI=""; PS_PROTO=""; PS_CIDR=""; PS_FAM=both
@@ -276,8 +287,9 @@ apply_family() { # bin fam mode allow deny safety
     "$bin" -A "$CHAIN" -p icmp -j RETURN || return 1
     "$bin" -A "$CHAIN" -p udp -m udp --dport 67:68 -j RETURN || return 1
   fi
-  apply_specs "$bin" "$fam" DROP "$deny" || return 1
-  apply_specs "$bin" "$fam" RETURN "$allow" || return 1
+  # 基础保护端口永远最后追加；从 allow/deny 里剔除，避免链内出现重复规则
+  apply_specs "$bin" "$fam" DROP "$(specs_exclude "$deny" "$safety")" || return 1
+  apply_specs "$bin" "$fam" RETURN "$(specs_exclude "$allow" "$safety")" || return 1
   apply_specs "$bin" "$fam" RETURN "$safety" || return 1
   if [ "$mode" = "deny" ]; then
     "$bin" -A "$CHAIN" -j DROP || return 1
