@@ -142,13 +142,15 @@ load_cfg() {
 }
 
 do_install() {
-  local host port tls token name registry
+  local host port tls token name registry session_host
   host=$(kv gateway_host "")
   port=$(kv gateway_port 443)
   tls=$(kv gateway_tls tls)
   token=$(kv gateway_token "")
   name=$(kv display_name "")
   registry=$(kv registry "$NPM_MIRROR_DEFAULT")
+  session_host=$(kv session_host on)
+  case "$session_host" in on|off) ;; *) die "会话托管取值无效：$session_host" ;; esac
   [ -n "$host" ] || die "Gateway 地址必填"
   case "$port" in ''|*[!0-9]*) die "Gateway 端口无效：$port" ;; esac
   [ "$tls" = "tls" ] || [ "$tls" = "plain" ] || die "传输方式无效：$tls"
@@ -156,7 +158,7 @@ do_install() {
   [ -n "$registry" ] || registry=$NPM_MIRROR_DEFAULT
   env_save "$ENVF" P_GATEWAY_HOST "$host" P_GATEWAY_PORT "$port" \
     P_GATEWAY_TLS "$tls" P_GATEWAY_TOKEN "$token" \
-    P_DISPLAY_NAME "$name" P_REGISTRY "$registry"
+    P_DISPLAY_NAME "$name" P_REGISTRY "$registry" P_SESSION_HOST "$session_host"
   if is_dry; then
     say "[dry-run] 安装 OpenClaw 执行节点 → $host:$port（$tls，显示名 ${name:-<hostname>}）"
     return 0
@@ -197,6 +199,13 @@ do_run_node() {
   mkdir -p "$PLOG"
   exec >>"$PLOG/$UNIT.log" 2>&1
   local args=(node run --host "$GW_HOST" --port "$GW_PORT" --display-name "$GW_NAME" --auth-from-env)
+  # 会话托管：默认开启（允许 Gateway 把 OpenClaw 会话放到本节点跑），可设为 off 只做命令执行
+  local session_host
+  session_host=$(env_get "$ENVF" P_SESSION_HOST on)
+  case "$session_host" in
+    off|0|false|no) say "[$(date '+%F %T')] 会话托管：关闭" ;;
+    *) args+=(--session-host); say "[$(date '+%F %T')] 会话托管：开启" ;;
+  esac
   if [ "$GW_TLS" = "tls" ]; then
     args+=(--tls)
   else
@@ -233,6 +242,10 @@ do_status() {
   say "OpenClaw 执行节点：已安装 · $(svc_state "$UNIT")"
   say "  Gateway：$(env_get "$ENVF" P_GATEWAY_HOST "-"):$(env_get "$ENVF" P_GATEWAY_PORT 443)（$(env_get "$ENVF" P_GATEWAY_TLS tls)）"
   say "  显示名：$(env_get "$ENVF" P_DISPLAY_NAME "")"
+  case "$(env_get "$ENVF" P_SESSION_HOST on)" in
+    off|0|false|no) say "  会话托管：关闭（仅命令执行）" ;;
+    *) say "  会话托管：开启" ;;
+  esac
   say "  Token：$( [ -n "$(env_get "$ENVF" P_GATEWAY_TOKEN "")" ] && echo 已配置 || echo 未配置 )"
   use_node_path
   [ -x "$OC_BIN" ] && say "  CLI：$("$OC_BIN" --version 2>/dev/null | tail -1)" || say "  CLI：缺失（$OC_BIN）"

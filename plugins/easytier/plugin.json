@@ -102,5 +102,16 @@
     "出口节点与端口转发",
     "官方 TOML 直传"
   ],
-  "conflicts": []
+  "conflicts": [],
+  "api": {
+    "toml_parse": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/easytier/etmgr.py",
+        "--toml-parse"
+      ],
+      "timeout": 20,
+      "desc": "官方 TOML 反向解析为表单字段"
+    }
+  }
 }

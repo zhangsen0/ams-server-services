@@ -345,6 +345,42 @@ env_save "$ENVF" P_PORT "$port" P_TOKEN "$(kv token)"
 
 ---
 
+## 8.1 `api`：插件自带接口（面板只做转发）
+
+面板核心不认业务功能。插件要在面板里提供「安装向导表单之外的任何能力」（解析配置文件、
+批量导入、连通性探测、生成模板……），用 `api` 声明，自己实现命令：
+
+```json
+"api": {
+  "toml_parse": {
+    "cmd": ["python3", "{{prefix}}/easytier/etmgr.py", "--toml-parse"],
+    "timeout": 20,
+    "desc": "官方 TOML 反向解析为表单字段"
+  }
+}
+```
+
+调用约定：
+
+```text
+POST /api/plugin/api
+{"id": "<插件 id>", "ep": "toml_parse", "payload": { ...任意 JSON... }}
+→ 200  插件 stdout 的 JSON（必须是一个 JSON 对象）
+→ 400  未安装 / 未声明该接口 / 插件返回 {"error": "..."}
+→ 409  命令失败或 stdout 不是 JSON
+```
+
+- 面板把 `payload` 序列化成 JSON 写进进程 **stdin**，读 **stdout** 当结果；
+- 命令里拿到的是 JSON，不拼 shell、不做字符串插值，天然免注入；
+- **业务逻辑、参数校验、错误文案都放在插件内**：加功能只改 `plugin.json` + 插件脚本，
+  面板核心零改动；
+- 未安装的插件接口一律 400（`probe` 判定），避免调用到半装状态。
+
+参考实现：`plugins/easytier/plugin.json` 的 `toml_parse` → `extras/easytier/etmgr.py --toml-parse`
+（stdin 收 `{"toml": "..."}`，stdout 回 `{"node": {...}, "unmapped": [...], "warnings": [...]}`）。
+
+---
+
 ## 9. `logs` 与 `services`
 
 ```json

@@ -1,15 +1,21 @@
 {
   "id": "openclaw-node",
-  "stats": {"cmd": ["{{prefix}}/plugins/openclaw-node/run.sh", "status"]},
+  "stats": {
+    "cmd": [
+      "{{prefix}}/plugins/openclaw-node/run.sh",
+      "status"
+    ]
+  },
   "name": "OpenClaw 执行节点",
   "version": "1.0.0",
   "category": "system",
-  "description": "把本机注册为 OpenClaw Gateway 的无头执行节点（system.run），面板可配置网关地址、Token、显示名并启停",
+  "description": "把本机注册为 OpenClaw Gateway 的无头执行节点：远程命令执行 + 可选会话托管（默认开启，可在参数里关闭）",
   "capabilities": [
     "远程命令执行（system.run / system.which）",
     "Gateway 地址、Token、显示名页面配置",
     "systemd 开机自启与进程守护",
-    "节点日志面板查看"
+    "节点日志面板查看",
+    "会话托管（worker session hosting，可开关）"
   ],
   "requires": [],
   "conflicts": [],
@@ -77,6 +83,23 @@
         "label": "npm 镜像源",
         "default": "https://registry.npmmirror.com",
         "placeholder": "https://registry.npmmirror.com"
+      },
+      {
+        "key": "session_host",
+        "type": "select",
+        "label": "会话托管",
+        "default": "on",
+        "options": [
+          {
+            "value": "on",
+            "label": "开启（本机可托管 OpenClaw 会话）"
+          },
+          {
+            "value": "off",
+            "label": "关闭（仅命令执行 system.run）"
+          }
+        ],
+        "help": "开启后 Gateway 的「新会话」可把会话放到本节点运行；关闭则只提供远程命令执行"
       }
     ],
     "cmd": [
@@ -88,7 +111,8 @@
         "P_GATEWAY_TLS={{gateway_tls}}",
         "P_GATEWAY_TOKEN={{gateway_token}}",
         "P_DISPLAY_NAME={{display_name}}",
-        "P_REGISTRY={{registry}}"
+        "P_REGISTRY={{registry}}",
+        "P_SESSION_HOST={{session_host}}"
       ]
     ]
   },
@@ -139,6 +163,23 @@
         "type": "text",
         "label": "节点显示名",
         "placeholder": "留空使用主机名"
+      },
+      {
+        "key": "session_host",
+        "type": "select",
+        "label": "会话托管",
+        "default": "on",
+        "options": [
+          {
+            "value": "on",
+            "label": "开启（本机可托管 OpenClaw 会话）"
+          },
+          {
+            "value": "off",
+            "label": "关闭（仅命令执行 system.run）"
+          }
+        ],
+        "help": "开启后 Gateway 的「新会话」可把会话放到本节点运行；关闭则只提供远程命令执行"
       }
     ],
     "reload": [

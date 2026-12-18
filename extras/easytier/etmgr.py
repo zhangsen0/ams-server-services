@@ -391,6 +391,395 @@ def gen_args(node):
     return a
 
 
+# --------------------------------------------------- 官方 TOML → 表单字段
+# 官方配置是 serde 反序列化的嵌套结构，键名 = CLI 参数名的下划线版。
+# 这里做单向映射：能映射的填表单，映射不了的键原样报出来（不丢配置）。
+
+TOML_TOP_MAP = {
+    "instance_name": "instance_name",
+    "hostname": "hostname",
+    "instance_id": "machine_id",
+    "ipv4": "ipv4",
+    "ipv6": "ipv6",
+    "dhcp": "dhcp",
+    "listeners": "listeners",
+    "mapped_listeners": "mapped_listeners",
+    "no_listener": "no_listener",
+    "rpc_portal": "rpc_portal",
+    "rpc_portal_whitelist": "rpc_portal_whitelist",
+    "exit_nodes": "exit_nodes",
+    "enable_exit_node": "enable_exit_node",
+    "vpn_portal": "vpn_portal",
+    "socks5_proxy": "socks5",
+}
+
+TOML_FLAG_KEYS = set((
+    "default_protocol", "dev_name", "mtu", "latency_first", "use_smoltcp",
+    "multi_thread", "multi_thread_count", "private_mode", "disable_p2p",
+    "need_p2p", "p2p_only", "lazy_p2p", "relay_all_peer_rpc",
+    "relay_network_whitelist", "disable_udp_hole_punching",
+    "disable_tcp_hole_punching", "disable_sym_hole_punching", "disable_upnp",
+    "disable_relay_kcp", "disable_relay_quic",
+    "enable_relay_foreign_network_kcp", "enable_relay_foreign_network_quic",
+    "foreign_relay_bps_limit", "instance_recv_bps_limit",
+    "proxy_forward_by_system", "compression", "enable_kcp_proxy",
+    "disable_kcp_input", "enable_quic_proxy", "disable_quic_input",
+    "ipv6_public_addr_provider", "ipv6_public_addr_auto",
+    "ipv6_public_addr_prefix", "tcp_whitelist", "udp_whitelist",
+    "stun_servers", "stun_servers_v6", "accept_dns", "tld_dns_zone",
+    "encryption_algorithm",
+))
+
+
+class TomlParseError(ValueError):
+    pass
+
+
+def _toml_unescape(s):
+    out = []
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch != "\\" or i + 1 >= len(s):
+            out.append(ch)
+            i += 1
+            continue
+        nxt = s[i + 1]
+        table = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f",
+                 '"': '"', "\\": "\\"}
+        if nxt in table:
+            out.append(table[nxt])
+            i += 2
+        elif nxt == "u" and i + 6 <= len(s):
+            try:
+                out.append(chr(int(s[i + 2:i + 6], 16)))
+                i += 6
+            except ValueError:
+                raise TomlParseError("非法 \\u 转义")
+        elif nxt == "U" and i + 10 <= len(s):
+            try:
+                out.append(chr(int(s[i + 2:i + 10], 16)))
+                i += 10
+            except ValueError:
+                raise TomlParseError("非法 \\U 转义")
+        else:
+            out.append(nxt)
+            i += 2
+    return "".join(out)
+
+
+def _toml_strip_comment(line):
+    out = []
+    quote = ""
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(line):
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+        elif ch == "#":
+            break
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _toml_split_top(text, sep):
+    out = []
+    buf = []
+    depth = 0
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            buf.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(text):
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+        elif ch in "[{":
+            depth += 1
+            buf.append(ch)
+        elif ch in "]}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == sep and depth == 0:
+            out.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    if buf:
+        out.append("".join(buf))
+    return out
+
+
+def _toml_balanced(text):
+    """括号 / 三引号 / 普通引号是否都已闭合（用于判断跨行值）。"""
+    depth = 0
+    i = 0
+    while i < len(text):
+        if text.startswith('"""', i) or text.startswith("'''", i):
+            q = text[i:i + 3]
+            j = text.find(q, i + 3)
+            if j < 0:
+                return False
+            i = j + 3
+            continue
+        ch = text[i]
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch in ('"', "'"):
+            q = ch
+            i += 1
+            closed = False
+            while i < len(text):
+                if text[i] == "\\" and q == '"':
+                    i += 2
+                    continue
+                if text[i] == q:
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return False
+        i += 1
+    return depth <= 0
+
+
+def _toml_value(s):
+    s = s.strip()
+    if not s:
+        raise TomlParseError("值为空")
+    if s[0] in ('"', "'"):
+        multi = s[:3] in ('"""', "'''")
+        if multi:
+            if len(s) < 6 or not s.endswith(s[:3]):
+                raise TomlParseError("多行字符串未闭合")
+            body = s[3:-3]
+            if body.startswith("\n"):
+                body = body[1:]
+            return body if s[0] == "'" else _toml_unescape(body)
+        if len(s) < 2 or s[-1] != s[0]:
+            raise TomlParseError("字符串未闭合")
+        body = s[1:-1]
+        return body if s[0] == "'" else _toml_unescape(body)
+    if s[0] == "[":
+        if not s.endswith("]"):
+            raise TomlParseError("数组未闭合")
+        return [_toml_value(x) for x in _toml_split_top(s[1:-1], ",") if x.strip()]
+    if s[0] == "{":
+        if not s.endswith("}"):
+            raise TomlParseError("行内表未闭合")
+        d = {}
+        for part in _toml_split_top(s[1:-1], ","):
+            if not part.strip():
+                continue
+            if "=" not in part:
+                raise TomlParseError("行内表缺少 =")
+            k, v = part.split("=", 1)
+            d[k.strip().strip('"').strip("'")] = _toml_value(v)
+        return d
+    low = s.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if re.match(r"^[+-]?\d+$", s):
+        return int(s)
+    if re.match(r"^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$", s):
+        return float(s)
+    return s  # 日期时间等按字符串保留
+
+
+def _toml_assign(table, key, val):
+    parts = [x.strip().strip('"').strip("'") for x in key.split(".")]
+    cur = table
+    for p in parts[:-1]:
+        nxt = cur.get(p)
+        if nxt is None:
+            nxt = {}
+            cur[p] = nxt
+        if not isinstance(nxt, dict):
+            raise TomlParseError("键 %s 冲突" % key)
+        cur = nxt
+    cur[parts[-1]] = val
+
+
+def toml_parse(text):
+    """极简 TOML 解析（标准库，3.6 可用）：表 / 数组表 / 点号键 / 数组 / 行内表。"""
+    root = {}
+    cur = root
+    lines = (text or "").replace("\r\n", "\n").split("\n")
+    i = 0
+    while i < len(lines):
+        line = _toml_strip_comment(lines[i]).strip()
+        i += 1
+        if not line:
+            continue
+        if line.startswith("[[") and line.endswith("]]"):
+            key = line[2:-2].strip()
+            arr = root.setdefault(key, [])
+            if not isinstance(arr, list):
+                raise TomlParseError("[[%s]] 与已有键冲突" % key)
+            tbl = {}
+            arr.append(tbl)
+            cur = tbl
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            key = line[1:-1].strip()
+            cur = root
+            for part in [x.strip().strip('"').strip("'") for x in key.split(".")]:
+                nxt = cur.get(part)
+                if nxt is None:
+                    nxt = {}
+                    cur[part] = nxt
+                elif not isinstance(nxt, dict):
+                    raise TomlParseError("[%s] 与已有键冲突" % key)
+                cur = nxt
+            continue
+        if "=" not in line:
+            raise TomlParseError("无法解析的行：%s" % line[:60])
+        k, v = line.split("=", 1)
+        val_text = v.strip()
+        while not _toml_balanced(val_text) and i < len(lines):
+            val_text += "\n" + _toml_strip_comment(lines[i]).strip()
+            i += 1
+        _toml_assign(cur, k.strip(), _toml_value(val_text))
+    return root
+
+
+def toml_to_node(text):
+    """官方 TOML → etmgr 的 node 表单字段。返回 (node, unmapped, warnings)。"""
+    data = toml_parse(text)
+    node = {}
+    unmapped = []
+    warnings = []
+
+    def put(key, val):
+        node[key] = val
+
+    def map_flags(k, v):
+        if k == "enable_encryption":
+            if v is False:
+                put("disable_encryption", True)
+            return
+        if k == "enable_ipv6":
+            if v is False:
+                put("disable_ipv6", True)
+            return
+        if k in TOML_FLAG_KEYS:
+            put(k, v)
+            return
+        unmapped.append("flags." + k)
+
+    for k, v in data.items():
+        if k in TOML_TOP_MAP:
+            dst = TOML_TOP_MAP[k]
+            if dst == "rpc_portal_whitelist" and isinstance(v, list):
+                v = ",".join(str(x) for x in v)
+            if dst == "socks5" and isinstance(v, (int, float)):
+                v = str(v)
+            if dst == "vpn_portal" and isinstance(v, dict):
+                proto = v.get("proto") or "wg"
+                bind = v.get("bind_addr") or ""
+                cidr = v.get("network") or v.get("cidr") or ""
+                if bind:
+                    put("vpn_portal", "%s://%s%s" % (proto, bind, ("/" + str(cidr)) if cidr else ""))
+                else:
+                    unmapped.append("vpn_portal")
+                for kk in v:
+                    if kk not in ("proto", "bind_addr", "network", "cidr"):
+                        unmapped.append("vpn_portal." + kk)
+                continue
+            put(dst, v)
+            continue
+        if k == "network_identity" and isinstance(v, dict):
+            for kk, vv in v.items():
+                if kk == "network_name":
+                    put("network_name", str(vv))
+                elif kk == "network_secret":
+                    put("network_secret", str(vv))
+                else:
+                    unmapped.append("network_identity." + kk)
+            continue
+        if k in ("peer", "peers") and isinstance(v, list):
+            peers = []
+            for item in v:
+                if isinstance(item, dict) and item.get("uri"):
+                    peers.append(str(item["uri"]))
+                    for kk in item:
+                        if kk != "uri":
+                            unmapped.append("peer." + kk)
+                elif isinstance(item, str):
+                    peers.append(item)
+            put("peers", peers)
+            continue
+        if k in ("proxy_network", "proxy_networks") and isinstance(v, list):
+            nets = []
+            for item in v:
+                if isinstance(item, dict) and item.get("cidr"):
+                    nets.append(str(item["cidr"]))
+                    for kk in item:
+                        if kk != "cidr":
+                            unmapped.append("proxy_network." + kk)
+                elif isinstance(item, str):
+                    nets.append(item)
+            put("proxy_networks", nets)
+            continue
+        if k in ("port_forward", "port_forwards") and isinstance(v, list):
+            pfs = []
+            for item in v:
+                if isinstance(item, dict):
+                    proto = str(item.get("proto") or "tcp")
+                    bind = str(item.get("bind_addr") or "")
+                    dst = str(item.get("dst_addr") or "")
+                    if bind and dst:
+                        pfs.append("%s://%s/%s" % (proto, bind, dst))
+                    for kk in item:
+                        if kk not in ("proto", "bind_addr", "dst_addr"):
+                            unmapped.append("port_forward." + kk)
+                elif isinstance(item, str):
+                    pfs.append(item)
+            put("port_forward", pfs)
+            continue
+        if k == "flags" and isinstance(v, dict):
+            for kk, vv in v.items():
+                map_flags(kk, vv)
+            continue
+        if k in ("file_logger", "console_logger", "log", "logging"):
+            unmapped.append(k)
+            continue
+        unmapped.append(k)
+
+    if "ipv4" in node or node.get("dhcp") or node.get("proxy_networks"):
+        warnings.append("配置含虚拟 IP / 子网代理，建议把「组网模式」切到自定义组网")
+    if isinstance(node.get("listeners"), list) and node["listeners"]:
+        warnings.append("TOML 已自带 listeners，表单里的监听端口/开关不生效")
+    return node, unmapped, warnings
+
+
 def write_toml(node):
     """把官方 TOML 配置写到 data/custom.toml（可能含密钥，权限 600）。"""
     toml = str(node.get("config_toml") or "")
@@ -1187,6 +1576,19 @@ tab('ov');
 
 def main():
     conf = load_conf()
+    if "--toml-parse" in sys.argv:
+        # 供面板通用插件 API 调用：stdin 收 {"toml": "..."}，stdout 回映射结果
+        try:
+            raw = "" if sys.stdin.isatty() else sys.stdin.read()
+            body = json.loads(raw or "{}")
+            node, unmapped, warnings = toml_to_node(str(body.get("toml") or ""))
+            print(json.dumps({"ok": True, "node": node, "unmapped": unmapped,
+                              "warnings": warnings, "fields": len(node)},
+                             ensure_ascii=False))
+            return 0
+        except ValueError as exc:
+            print(json.dumps({"error": "TOML 解析失败：%s" % exc}, ensure_ascii=False))
+            return 2
     if "--check" in sys.argv:
         print(json.dumps(collect_health(), ensure_ascii=False, indent=2))
         return 0

@@ -1783,6 +1783,55 @@ def plugin_states():
     return {"items": items, "systemd": HAS_SYSTEMD}
 
 
+def _run_with_input(cmd, stdin_text, timeout=20):
+    """执行插件命令并写入 stdin；3.6 兼容。"""
+    try:
+        return subprocess.run(cmd, input=stdin_text, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True,
+                              encoding="utf-8", errors="replace", timeout=timeout, cwd="/")
+    except TypeError:  # Python 3.6 的 encoding 参数组合可能不支持
+        return subprocess.run(cmd, input=stdin_text, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=timeout, cwd="/")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+
+def plugin_api(pid, ep, body):
+    """通用插件 API 通道。
+
+    插件在自己的 plugin.json 里声明 "api": {"<name>": {"cmd": [...]}}，
+    面板只负责：校验插件已安装 → 执行命令 → stdin 写 JSON → stdout 读 JSON。
+    业务逻辑、参数校验、错误文案全部留在插件内，面板不感知具体功能，
+    新插件要加功能只需在 plugin.json + 插件脚本里实现，无需改面板核心。
+    """
+    mans = load_plugins(force=True)
+    man = mans.get(pid)
+    if man is None:
+        raise ValueError("未知插件")
+    if not ep or not re.match(r"^[a-z0-9_]{1,32}$", ep):
+        raise ValueError("接口名不合法")
+    spec = (man.get("api") or {}).get(ep)
+    if not spec:
+        raise ValueError("插件未声明接口：%s" % ep)
+    if not _state_of(man)["installed"]:
+        raise ValueError("插件尚未安装")
+    cmds = _cmds_of(spec)
+    if not cmds:
+        raise ValueError("接口未定义可执行命令")
+    payload = json.dumps(body if isinstance(body, (dict, list)) else {}, ensure_ascii=False)
+    res = _run_with_input(cmds[0], payload, timeout=int((spec or {}).get("timeout") or 20))
+    text = (res.stdout or "").strip()
+    if not text:
+        raise RuntimeError((res.stderr or "插件接口没有输出").strip()[:300])
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise RuntimeError("插件接口返回非 JSON：%s" % text[:200])
+    if isinstance(data, dict) and data.get("error"):
+        raise ValueError(str(data["error"]))
+    return data
+
+
 def plugin_action(pid, action, confirm=""):
     mans = load_plugins(force=True)
     man = mans.get(pid)
@@ -2693,6 +2742,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, relay_save(self.body_json()))
                 except ValueError as exc:
                     self.send_json(400, {"error": str(exc)})
+            elif path == "/api/plugin/api":
+                body = self.body_json()
+                pid = str(body.get("id") or body.get("name") or "")
+                ep = str(body.get("ep") or body.get("endpoint") or "")
+                payload = body.get("payload")
+                if payload is None:
+                    payload = {k: v for k, v in body.items()
+                               if k not in ("id", "name", "ep", "endpoint")}
+                try:
+                    self.send_json(200, plugin_api(pid, ep, payload))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except RuntimeError as exc:
+                    self.send_json(409, {"error": str(exc)})
             else:
                 self.send_text(404, "not found")
         except (BrokenPipeError, ConnectionResetError):
@@ -3175,6 +3238,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <details style="margin-top:10px"><summary class="small muted">高级：官方 TOML 配置（填写后优先于上面的表单）</summary>
       <p class="small muted">直接粘贴 easytier-core 官方配置文件全文；留空则使用表单参数。保存时会写入 data/custom.toml（600）并以 --config-file 启动。</p>
       <textarea id="etToml" rows="12" spellcheck="false" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px"></textarea>
+      <div class="row"><button class="mini" id="etTomlParse">解析到表单</button><span class="small muted" id="etTomlMeta">把官方 TOML 反向填入上面的表单，可视化改完再保存</span></div>
     </details>
     <div class="row">
       <button class="primary" id="etSave">保存参数</button>
@@ -4143,6 +4207,10 @@ function etAdvFill(n){
     else el.value=(v===undefined||v===null)?"":v;
   }));
 }
+// 插件自带 API：面板只做通用转发，业务逻辑在插件内（plugin.json 的 api 声明）
+async function etApi(ep,payload){
+  return api("/api/plugin/api",{method:"POST",body:{id:"easytier",ep,payload:payload||{}}});
+}
 function etAdvCollect(){
   const o={};
   ET_ADV.forEach(([sec,fields])=>fields.forEach(([k,label,type])=>{
@@ -4160,16 +4228,11 @@ function etAdvCollect(){
 async function loadRelayConfig(){
   let d;try{d=await api("/api/relay/config");}catch(e){return;}
   const c=d.config||{},n=c.node||{};
-  $("#etHost").value=n.hostname||"";$("#etNetName").value=n.network_name||"";
-  $("#etNetSecret").value="";$("#etWhitelist").value=n.relay_network_whitelist||"";
-  $("#etPort").value=n.port||"";$("#etRpc").value=n.rpc_portal||"";
+  etFormFill(n);
+  $("#etNetSecret").value="";
   $("#etPublicDomain").value=c.public_domain||"";$("#etPublicIp").value=c.public_ip||"";
-  $("#etExtra").value=(n.extra_args||[]).join(" ");
-  $("#etTcp").checked=n.listen_tcp!==false;$("#etUdp").checked=n.listen_udp!==false;
   $("#etMode").value=n.mode==="custom"?"custom":"relay";
-  $("#etNoTun").checked=!!n.no_tun;
   $("#etToml").value=n.config_toml||"";
-  etAdvFill(n);
   $("#etArgs").textContent=(d.args||[]).join(" ");
   const tpl=d.templates||[];
   $("#etTemplates").innerHTML=tpl.length?tpl.map(t=>`<div class="linkbox"><span class="small" style="width:190px">${esc(t.label)}</span><input readonly value="${esc(t.cmd)}"><button class="mini" data-tpl="${esc(t.cmd)}">复制</button></div>`).join(""):
@@ -4177,6 +4240,33 @@ async function loadRelayConfig(){
   $("#etTemplates").querySelectorAll("button[data-tpl]").forEach(b=>b.onclick=()=>copy(b.dataset.tpl,b));
   $("#etTemplates").querySelectorAll("input").forEach(i=>i.onclick=()=>i.select());
 }
+function etFormFill(n){
+  $("#etHost").value=n.hostname||"";$("#etNetName").value=n.network_name||"";
+  $("#etNetSecret").value=n.network_secret||"";
+  $("#etWhitelist").value=n.relay_network_whitelist||"";
+  $("#etPort").value=n.port||"";$("#etRpc").value=n.rpc_portal||"";
+  $("#etExtra").value=(n.extra_args||[]).join(" ");
+  $("#etTcp").checked=n.listen_tcp!==false;$("#etUdp").checked=n.listen_udp!==false;
+  $("#etNoTun").checked=!!n.no_tun;
+  etAdvFill(n);
+}
+$("#etTomlParse").onclick=async()=>{
+  const text=($("#etToml").value||"").trim();
+  if(!text){toast("先粘贴官方 TOML");return;}
+  $("#etTomlMeta").textContent="解析中…";
+  try{
+    const d=await etApi("toml_parse",{toml:text});
+    etFormFill(d.node||{});
+    const un=d.unmapped||[],warn=d.warnings||[];
+    if(un.length){
+      $("#etTomlMeta").textContent=`已填 ${d.fields} 项；${un.length} 个键无法映射，TOML 原文保留以不丢配置：${un.join(", ")}`;
+    }else{
+      $("#etToml").value="";
+      $("#etTomlMeta").textContent=`已把 ${d.fields} 项填进表单，TOML 已清空；保存后按表单参数运行`;
+    }
+    if(warn.length)toast(warn.join("；"));
+  }catch(e){$("#etTomlMeta").textContent="";toast("解析失败："+e.message);}
+};
 async function relayAction(doit){
   if(doit!=="start"&&!confirm(`确定 ${doit} EasyTier 中继？组网会短暂中断。`))return;
   try{const r=await api("/api/relay/action",{method:"POST",body:{do:doit}});toast(r.msg||"已执行");}

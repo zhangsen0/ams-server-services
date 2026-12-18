@@ -38,6 +38,7 @@ AMS_HOME=$TMP/home
 AMS_CONF=$TMP/conf/nodes.env
 AMS_SOURCES_ENV=$TMP/sources.env
 AMS_PLUGIN_ENV_DIR=$TMP/conf/plugins
+ET_ENV=$TMP/conf/easytier.env
 EOF
 
 AMS_PREFIX="$TMP/prefix" AMS_PANEL_ENV="$TMP/panel.env" python3 "$SRC/panel/panel.py" > "$TMP/panel.log" 2>&1 &
@@ -267,6 +268,49 @@ code=$(post_api /api/settings '{"sub_base":"http://user:pw@ams.example.com"}')
 code=$(post_api /api/settings '{"sub_base":""}')
 sb3=$(api_get /api/settings | json "d.get('sub_base','x')")
 [[ "$code" == "200" && "$sb3" == "" ]] && echo "ok   清空对外地址回退到访问主机" || { echo "FAIL 清空对外地址（$code / $sb3）"; fail=1; }
+
+# ---- 插件自带 API：EasyTier 官方 TOML 反向解析到表单 ----
+mkdir -p "$TMP/prefix/easytier/bin" "$TMP/prefix/easytier/data"
+cp -a "$SRC/extras/easytier/etmgr.py" "$TMP/prefix/easytier/etmgr.py"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/prefix/easytier/bin/easytier-core"
+chmod 0755 "$TMP/prefix/easytier/bin/easytier-core"
+printf "ET_PORT=11010\n" > "$TMP/conf/easytier.env"
+tq=$(cat <<'TOML'
+instance_name = "default"
+ipv4 = "10.144.144.10"
+listeners = ["tcp://0.0.0.0:11010"]
+rpc_portal = "127.0.0.1:15888"
+
+[network_identity]
+network_name = "mynet"
+network_secret = "s3cret#not-comment"
+
+[[peer]]
+uri = "tcp://public.easytier.top:11010"
+
+[[proxy_network]]
+cidr = "10.168.1.0/24"
+
+[flags]
+enable_ipv6 = false
+mtu = 1380
+latency_first = true
+unknown_option = 1
+
+[file_logger]
+level = "info"
+TOML
+)
+tq_json=$(printf '%s' "$tq" | python3 -c 'import json,sys;print(json.dumps({"toml":sys.stdin.read()},ensure_ascii=False))')
+code=$(post_api /api/plugin/api "{\"id\":\"easytier\",\"ep\":\"toml_parse\",\"payload\":$tq_json}")
+if [[ "$code" == "200" ]]; then
+    tpj=$(json "(';'.join([str(d['node'].get(k)) for k in ('network_name','network_secret','machine_id','disable_ipv6','mtu','ipv4')]) + '|' + ','.join(d.get('unmapped',[])))" < "$TMP/body")
+    [[ "$tpj" == "mynet;s3cret#not-comment;None;True;1380;10.144.144.10|flags.unknown_option,file_logger" ]] \
+      && echo "ok   TOML 解析映射与未映射键" || { echo "FAIL TOML 映射：$tpj"; fail=1; }
+    echo "ok   TOML 解析接口可用（200）"
+else
+    echo "FAIL TOML 解析接口（$code）：$(head -c 160 "$TMP/body")"; fail=1
+fi
 
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"
