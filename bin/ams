@@ -671,7 +671,7 @@ cmd_service() {
 cmd_logs() {
     local name="${1:-xr}" n="${2:-80}" unit file
     unit="$(log_unit "$name")"
-    # 插件声明的服务（openclaw-node/ams-sshtunnel/cf-tunnel…）unit 名即服务名，
+    # 插件声明的服务（ams-sshtunnel/cf-tunnel…）unit 名即服务名，
     # 不能走 svc_unit 的固定白名单，否则面板日志页对插件服务直接报「未知服务」。
     if has_systemd && [[ -n "$unit" ]] && systemctl cat "$unit" >/dev/null 2>&1; then
         local jout
