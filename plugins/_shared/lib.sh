@@ -89,9 +89,21 @@ svc_pid() {
   printf '%s' "$p"
 }
 
+abs_cmd() { # 命令名 -> 绝对路径（找不到原样返回）
+  local c=${1-}
+  case "$c" in
+    /*|"") printf '%s' "$c" ;;
+    *) local q; q=$(type -P "$c" 2>/dev/null || true); printf '%s' "${q:-$c}" ;;
+  esac
+}
+
 unit_write() { # unit desc workdir envfile exec...
   local unit=$1 desc=$2 wd=$3 ef=$4; shift 4
   local path="/etc/systemd/system/$unit.service"
+  if [ "$#" -gt 0 ]; then
+    local _exe; _exe=$(abs_cmd "$1")
+    [ "$_exe" != "$1" ] && { shift; set -- "$_exe" "$@"; }
+  fi
   if is_dry; then say "[dry-run] 写入 $path"; return 0; fi
   {
     printf '[Unit]\nDescription=%s\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\n' "$desc"
@@ -170,10 +182,19 @@ cron_del() {
 
 timer_install() { # name minutes cmd...
   local name=$1 mins=$2; shift 2
+  # systemd ExecStart 必须是绝对路径（cron 下也统一用绝对路径）
+  if [ "$#" -gt 0 ]; then
+    local _exe; _exe=$(abs_cmd "$1")
+    [ "$_exe" != "$1" ] && { shift; set -- "$_exe" "$@"; }
+  fi
   if has_systemd; then
-    unit_write "$name" "AMS $name" "" "" "$@"
-    local t="/etc/systemd/system/$name.timer"
-    if is_dry; then say "[dry-run] 写入 $t"; return 0; fi
+    local svc="/etc/systemd/system/$name.service" t="/etc/systemd/system/$name.timer"
+    if is_dry; then say "[dry-run] 写入 $svc + $t"; return 0; fi
+    # 定时任务是一次性动作：必须 Type=oneshot，绝不能带 Restart=always（否则会被 systemd 无限重启刷屏）
+    {
+      printf '[Unit]\nDescription=AMS %s\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\n' "$name"
+      printf 'ExecStart=%s\n' "$*"
+    } >"$svc"
     {
       printf '[Unit]\nDescription=AMS %s timer\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=%smin\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' "$name" "$mins"
     } >"$t"

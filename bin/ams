@@ -350,11 +350,13 @@ cmd_apply() {
     [[ -n "$protocols" ]] || die "至少选择一个节点协议"
 
     local -a PLIST=()
+    local seen=" "
     for key in $protocols; do
         key_exists "$key" || die "未知协议：$key（可选：$(table_keys | xargs)）"
-        [[ " ${PLIST[*]} " == *" $key "* ]] || PLIST+=("$key")
+        # bash 4.2（CentOS 7）在 set -u 下展开空数组会报 unbound variable，不能用 ${PLIST[*]} 判重
+        [[ "$seen" == *" $key "* ]] || { PLIST+=("$key"); seen+="$key "; }
     done
-    protocols="${PLIST[*]}"
+    protocols="${PLIST[*]+${PLIST[*]}}"
 
     local -A chosen=()
     local key port
@@ -432,7 +434,7 @@ cmd_apply() {
     if (( dry_run )); then
         echo "[dry-run] 将执行："
         printf '  env'
-        printf ' %q' "${envargs[@]}"
+        printf ' %q' ${envargs[@]+"${envargs[@]}"}
         printf ' bash %q rep\n' "$VENDOR"
         echo "[dry-run] 内核源：${source_arg:-$(source_default)}"
         echo "[dry-run] 配置：$CONF"

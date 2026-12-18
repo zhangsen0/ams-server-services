@@ -263,7 +263,7 @@ plugins/
 
 面板不联网拉索引。市场就是 `$PREFIX/plugins/` 目录本身：
 
-- 仓库内置 21 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
+- 仓库内置 22 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
 - 未安装的插件自动列在「插件市场」区域，点「安装」走通用向导；
 - 自己写插件只要把目录放进去（`plugins/<id>/plugin.json` + 可选 `run.sh`），刷新页面即可出现；
 - 卸载只清服务/配置，不删插件目录，随时可重装。

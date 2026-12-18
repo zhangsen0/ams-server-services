@@ -65,7 +65,7 @@ check() {
 for path in /api/status /api/settings /api/sources /api/services /api/plugins /api/nodes \
             "/api/logs?name=panel&lines=2" /api/job /api/relay /api/relay/detail \
             /api/relay/config /api/relay/health "/api/plugin/logs?id=argo&i=0&lines=2" \
-            "/api/plugin/settings?id=cf-tunnel"; do
+            "/api/plugin/settings?id=cf-tunnel" /api/firewall; do
     check "$path"
 done
 check "/api/logs?name=nope" 400
@@ -121,7 +121,7 @@ api_get() { curl -s -m 8 -b "$JAR" "$BASE$1"; }
 caps_n=$(api_get /api/plugins | json "[len(p.get('capabilities') or []) for p in d['items'] if p['id']=='cf-tunnel'][0]")
 [[ "${caps_n:-0}" -ge 3 ]] && echo "ok   cf-tunnel capabilities=$caps_n" || { echo "FAIL cf-tunnel capabilities=$caps_n"; fail=1; }
 extra=$(api_get /api/plugins | json "sum(1 for p in d['items'] if not p.get('capabilities'))")
-[[ "$extra" == "0" ]] && echo "ok   21 个插件全部声明 capabilities" || { echo "FAIL $extra 个插件缺 capabilities"; fail=1; }
+[[ "$extra" == "0" ]] && echo "ok   22 个插件全部声明 capabilities" || { echo "FAIL $extra 个插件缺 capabilities"; fail=1; }
 # 依赖强校验：临时移走 nodes.env，模拟「未安装 nodes」；验完恢复供后续节点参数测试使用
 mv "$TMP/conf/nodes.env" "$TMP/conf/nodes.env.dep"
 blocked=$(api_get /api/plugins | json "[p.get('blocked','') for p in d['items'] if p['id']=='argo'][0]")
@@ -181,6 +181,28 @@ if [[ "$code" == "200" ]] && grep -Eq "P_EVERY=?['\"]?9" "$TMP/conf/plugins/ddns
 else
     echo "FAIL 密码留空/必填填写后写入失败（$code）$(head -c 160 "$TMP/body")"; fail=1
 fi
+
+# ---- 防火墙插件：未安装无数据；装后状态/端口/安全校验；写入均 dry-run 不落盘 ----
+fw_inst=$(api_get /api/firewall | json "str(d.get('installed'))")
+[[ "$fw_inst" == "False" ]] && echo "ok   firewall 未安装返回 installed=false" || { echo "FAIL firewall 未安装：$fw_inst"; fail=1; }
+printf "P_MODE='deny'\nP_ENABLED='1'\nP_ALLOW='22/tcp,26220/tcp'\nP_DENY=''\n" > "$TMP/conf/plugins/firewall.env"
+chmod 600 "$TMP/conf/plugins/firewall.env"
+fwj=$(api_get /api/firewall | json "'%s|%s|%s|%s' % (d.get('installed'), d.get('mode'), 'True' if any(p.get('spec')=='22/tcp' and p.get('allowed') and p.get('safety') for p in (d.get('ports') or [])) else 'False', 'True' if '26220/tcp' in str(d.get('allow')) else 'False')")
+[[ "$fwj" == "True|deny|True|True" ]] && echo "ok   firewall 读取状态与放行清单" || { echo "FAIL firewall 状态：$fwj"; fail=1; }
+code=$(post_api /api/firewall '{"action":"allow","spec":"8080;rm -rf /"}')
+[[ "$code" == "400" ]] && echo "ok   firewall 非法端口被拒（400）" || { echo "FAIL firewall 非法端口未拒（$code）"; fail=1; }
+code=$(post_api /api/firewall '{"action":"nope"}')
+[[ "$code" == "400" ]] && echo "ok   firewall 未知操作被拒（400）" || { echo "FAIL firewall 未知操作未拒（$code）"; fail=1; }
+code=$(post_api /api/firewall '{"action":"mode","spec":"bogus"}')
+[[ "$code" == "400" ]] && echo "ok   firewall 非法策略被拒（400）" || { echo "FAIL firewall 非法策略未拒（$code）"; fail=1; }
+code=$(post_api /api/firewall '{"action":"auto"}')
+if [[ "$code" == "200" ]] && grep -q "dry-run" "$TMP/body" && grep -q "P_ALLOW='22/tcp,26220/tcp'" "$TMP/conf/plugins/firewall.env"; then
+    echo "ok   firewall 一键放行（dry-run，不写 env）"
+else
+    echo "FAIL firewall 一键放行（$code）$(head -c 160 "$TMP/body")"; fail=1
+fi
+code=$(post_api /api/firewall '{"action":"allow","spec":"8080/tcp"}')
+[[ "$code" == "200" ]] && grep -q "dry-run" "$TMP/body" && echo "ok   firewall 放行端口（dry-run）" || { echo "FAIL firewall 放行端口（$code）"; fail=1; }
 
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"

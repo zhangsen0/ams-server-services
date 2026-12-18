@@ -1,0 +1,120 @@
+{
+  "id": "firewall",
+  "name": "防火墙",
+  "version": "1.0.0",
+  "category": "network",
+  "description": "自实现端口防火墙（iptables 内核接口，不依赖 firewalld/ufw/宝塔）：默认拒绝、端口白名单、一键放行已装插件端口，零常驻",
+  "capabilities": [
+    "默认拒绝（白名单）",
+    "端口放行/封禁",
+    "一键放行插件端口",
+    "SSH/面板防锁死",
+    "IPv4/IPv6",
+    "零常驻"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "kind": "firewall",
+    "files": [
+      "{{confdir}}/plugins/firewall.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "firewall",
+        "label": "防火墙"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/firewall/run.sh",
+        "install",
+        "P_MODE={{mode}}",
+        "P_AUTO={{auto}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "mode",
+        "label": "默认策略",
+        "type": "select",
+        "default": "deny",
+        "options": [
+          {
+            "value": "deny",
+            "label": "拒绝（仅放行清单，推荐）"
+          },
+          {
+            "value": "allow",
+            "label": "允许（仅封禁清单）"
+          }
+        ]
+      },
+      {
+        "key": "auto",
+        "label": "安装后自动放行已装插件端口",
+        "type": "select",
+        "default": "1",
+        "options": [
+          {
+            "value": "1",
+            "label": "是（一键智能放行）"
+          },
+          {
+            "value": "0",
+            "label": "否（仅放行 SSH 与面板）"
+          }
+        ]
+      }
+    ],
+    "hint": "写入自有链 AMS_FW 并挂到 INPUT 顶部；不改系统默认策略和云厂商自带链。SSH 与当前面板端口始终放行。"
+  },
+  "actions": {
+    "start": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/firewall/run.sh",
+          "enable"
+        ]
+      ]
+    },
+    "stop": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/firewall/run.sh",
+          "disable"
+        ]
+      ]
+    },
+    "restart": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/firewall/run.sh",
+          "apply"
+        ]
+      ]
+    },
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/firewall/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "firewall",
+      "label": "卸载防火墙"
+    }
+  },
+  "logs": [
+    {
+      "label": "firewall.log",
+      "path": "{{logdir}}/ams-firewall.log"
+    }
+  ],
+  "services": []
+}

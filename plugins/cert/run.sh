@@ -24,10 +24,32 @@ do_apply() {
   fi
   is_dry && { say "[dry-run] 生成自签证书 $domain"; return 0; }
   mkdir -p "$CERTDIR"; chmod 700 "$CERTDIR"
-  local alg
-  case "$keytype" in ec) alg=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1) ;; *) alg=(-newkey rsa:2048) ;; esac
-  openssl req -x509 "${alg[@]}" -nodes -keyout "$key" -out "$crt" -days "$days" \
-    -subj "/CN=$domain" -addext "subjectAltName=DNS:$domain" >/dev/null 2>&1 || die "生成证书失败"
+  local san="DNS:$domain"
+  if [ "$keytype" = "ec" ]; then
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$key" -out "$crt" -days "$days" \
+      -subj "/CN=$domain" -addext "subjectAltName=$san" >/dev/null 2>&1 || true
+  else
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$key" -out "$crt" -days "$days" \
+      -subj "/CN=$domain" -addext "subjectAltName=$san" >/dev/null 2>&1 || true
+  fi
+  if [ ! -s "$crt" ] || [ ! -s "$key" ]; then
+    # OpenSSL < 1.1.1（CentOS 7 的 1.0.2）没有 -addext，用临时配置文件写 SAN 重试
+    rm -f "$key" "$crt"
+    local cfg; cfg=$(mktemp) || die "mktemp 失败"
+    {
+      printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=%s\n[v3]\nsubjectAltName=%s\n' "$domain" "$san"
+    } >"$cfg"
+    if [ "$keytype" = "ec" ]; then
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$key" -out "$crt" -days "$days" -config "$cfg" >/dev/null 2>&1 || true
+    else
+      openssl req -x509 -newkey rsa:2048 -nodes -keyout "$key" -out "$crt" -days "$days" -config "$cfg" >/dev/null 2>&1 || true
+    fi
+    rm -f "$cfg"
+    if [ ! -s "$crt" ] || [ ! -s "$key" ]; then
+      rm -f "$key" "$crt"
+      die "生成证书失败（openssl 版本可能过旧）"
+    fi
+  fi
   chmod 600 "$key"; chmod 644 "$crt"
   say "已生成自签证书：$crt（$days 天）"
 }

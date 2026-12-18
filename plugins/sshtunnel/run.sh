@@ -16,8 +16,13 @@ do_apply() {
   key=$(env_get "$ENVF" P_KEY)
   [ -n "$remote" ] && [ -n "$rport" ] && [ -n "$lport" ] || die "缺少 remote/rport/lport"
   have ssh || pkg_install openssh-client || die "缺少 ssh 客户端且安装失败"
+  # 老 OpenSSH（CentOS 7 的 7.4）不认识 accept-new，退回到 no + 忽略 known_hosts
+  local hk=(-o StrictHostKeyChecking=accept-new)
+  if ssh -G "$remote" >/dev/null 2>&1 && ! ssh -G -o StrictHostKeyChecking=accept-new "$remote" >/dev/null 2>&1; then
+    hk=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+  fi
   local args=(-N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3
-              -o StrictHostKeyChecking=accept-new -R "127.0.0.1:$rport:127.0.0.1:$lport")
+              "${hk[@]}" -R "127.0.0.1:$rport:127.0.0.1:$lport")
   [ -n "$key" ] && args+=(-i "$key")
   args+=("$remote")
   if has_systemd; then

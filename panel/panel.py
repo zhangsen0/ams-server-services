@@ -433,21 +433,21 @@ def start_relay_install(et_port=0, etmgr_port=0, source=""):
 
 
 # ---------------------------------------------------------------- utils
-def run(cmd, timeout=6, cwd=None):
+def run(cmd, timeout=6, cwd=None, env=None):
     # 面板可能从已删除的目录启动（升级时 /opt/src/ams.old 被 rm），
     # 子进程继承坏 cwd 会报 getcwd: cannot access parent directories，统一落到 /
     try:
         try:
             return subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout,
-                cwd=cwd or "/", errors="replace"
+                cwd=cwd or "/", errors="replace", env=env
             )
         except TypeError:
             # Python 3.6 不支持 capture_output / text
             return subprocess.run(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 universal_newlines=True, encoding="utf-8", errors="replace",
-                timeout=timeout, cwd=cwd or "/"
+                timeout=timeout, cwd=cwd or "/", env=env
             )
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
@@ -662,6 +662,8 @@ def read_conf():
 # 规范见 docs/plugins.md
 PLUGIN_DIR = os.path.join(PREFIX, "plugins")
 PLUGIN_ENV_DIR = cfg("AMS_PLUGIN_ENV_DIR", "/etc/ams/plugins")
+FW_SCRIPT = os.path.join(PLUGIN_DIR, "firewall", "run.sh")
+FW_ENV = os.path.join(PLUGIN_ENV_DIR, "firewall.env")
 SOURCES_ENV = cfg("AMS_SOURCES_ENV", "/etc/ams/sources.env")
 LOG_DIR = os.environ.get("AMS_LOG_DIR", "/var/log/ams")
 LOG_ALLOW = (LOG_DIR, PREFIX, "/etc/ams", AGS_HOME, ET_HOME)
@@ -1133,6 +1135,99 @@ def generic_state(man):
     }
 
 
+# ---- 防火墙插件（plugins/firewall）：规则与端口探测全部在插件脚本里，面板只做渲染与转发
+FW_MODE_LABELS = {"deny": "拒绝（白名单）", "allow": "允许（黑名单）"}
+
+
+def _fw_child_env():
+    env = dict(os.environ)
+    env["AMS_PREFIX"] = PREFIX
+    env["AMS_CONF_DIR"] = os.path.dirname(PLUGIN_ENV_DIR.rstrip("/")) or "/etc/ams"
+    env["AMS_LOG_DIR"] = LOG_DIR
+    env["AMS_CONF"] = AMS_CONF
+    env["AMS_DRY_RUN"] = "1" if DRY_RUN else "0"
+    return env
+
+
+def _fw_run(args, timeout=15):
+    if not os.path.isfile(FW_SCRIPT):
+        return None
+    return run([FW_SCRIPT] + list(args), timeout=timeout, env=_fw_child_env())
+
+
+def _fw_api():
+    res = _fw_run(["api"])
+    if res is None or res.returncode != 0:
+        return None
+    try:
+        data = json.loads(res.stdout or "")
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def firewall_payload():
+    """防火墙页数据：脚本可用时直接用它的 JSON，否则按 env 给出降级视图。"""
+    installed = os.path.exists(FW_ENV)
+    if not installed:
+        return {"installed": False}
+    api = _fw_api()
+    if api is None:
+        env = load_env(FW_ENV)
+        mode = "allow" if env.get("P_MODE") == "allow" else "deny"
+        api = {
+            "backend": "", "available": False,
+            "enabled": str(env.get("P_ENABLED", "1")) == "1",
+            "active": False, "ipv6_active": False, "mode": mode,
+            "policy": "UNKNOWN", "allow": env.get("P_ALLOW", ""),
+            "deny": env.get("P_DENY", ""), "safety": "",
+            "ports": [], "rules": [], "rules_count": 0,
+            "ports_total": 0, "ports_allowed": 0, "listening_public": 0,
+        }
+    out = {"installed": True}
+    out.update(api)
+    out["mode_label"] = FW_MODE_LABELS.get(str(out.get("mode") or "deny"), str(out.get("mode") or ""))
+    return out
+
+
+def firewall_state():
+    if not os.path.exists(FW_ENV):
+        return {"installed": False, "running": False, "summary": "未安装", "rss_kb": 0, "services": []}
+    fw = firewall_payload()
+    enabled = bool(fw.get("enabled"))
+    mode = "拒绝模式" if fw.get("mode") == "deny" else "允许模式"
+    total = int(fw.get("ports_total") or 0)
+    allowed = int(fw.get("ports_allowed") or 0)
+    summary = "%s · %s · 放行 %d/%d 个端口" % ("已启用" if enabled else "已停用", mode, allowed, total)
+    return {"installed": True, "running": enabled, "summary": summary, "rss_kb": 0, "services": []}
+
+
+def firewall_action(action, spec=""):
+    action = str(action or "")
+    spec = str(spec or "").strip()
+    if not os.path.exists(FW_ENV) or not os.path.isfile(FW_SCRIPT):
+        raise ValueError("防火墙插件未安装")
+    args = []
+    if action in ("auto", "apply", "enable", "disable"):
+        args = [action]
+    elif action == "mode":
+        if spec not in ("deny", "allow"):
+            raise ValueError("默认策略只能是 deny 或 allow")
+        args = ["set-mode", spec]
+    elif action in ("allow", "unallow", "deny", "undeny"):
+        if not re.match(r"^[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp)(@[0-9a-fA-F:./]{1,64})?$", spec):
+            raise ValueError("端口格式示例：8080/tcp、8000-8010/udp、22/tcp@10.0.0.0/8")
+        args = [action, spec]
+    else:
+        raise ValueError("未知操作")
+    if DRY_RUN:
+        return {"ok": True, "output": "[dry-run] firewall " + " ".join(args), "firewall": firewall_payload()}
+    res = _fw_run(args, timeout=30)
+    out = (((res.stdout or "") + (res.stderr or "")).strip() if res is not None else "")
+    ok = res is not None and res.returncode == 0
+    return {"ok": ok, "output": out or ("操作完成" if ok else "执行失败"), "firewall": firewall_payload()}
+
+
 def _state_of(man):
     kind = (man.get("probe") or {}).get("kind", "generic")
     if kind == "nodes":
@@ -1143,6 +1238,8 @@ def _state_of(man):
         return warp_state()
     if kind == "easytier":
         return easytier_state()
+    if kind == "firewall":
+        return firewall_state()
     return generic_state(man)
 
 
@@ -1608,7 +1705,21 @@ def plugin_logs(pid, index, lines=80):
         lines = max(1, min(2000, int(lines)))
     except ValueError:
         lines = 80
-    return {"label": entry.get("label") or path, "path": path, "text": tail(path, lines)}
+    text = tail(path, lines)
+    if not text.strip():
+        # systemd 单元的输出默认进 journal（老 systemd 不支持 StandardOutput=append），
+        # 声明的文件不存在时回退读 journal，插件日志页才不会空白。
+        unit = ""
+        for svc in man.get("services") or []:
+            if svc.get("unit"):
+                unit = str(svc["unit"])
+                break
+        if unit:
+            res = run(["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"], timeout=5)
+            j = ((res.stdout or "") + (res.stderr or "")).strip()
+            if res.returncode == 0 and j:
+                text = j
+    return {"label": entry.get("label") or path, "path": path, "text": text}
 
 
 def public_host(handler):
@@ -2039,6 +2150,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/relay/job":
                 if self.require_auth():
                     self.send_json(200, relay_job_state())
+            elif path == "/api/firewall":
+                if self.require_auth():
+                    self.send_json(200, firewall_payload())
             else:
                 self.send_text(404, "not found")
         except BrokenPipeError:
@@ -2121,6 +2235,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": str(exc)})
                 except RuntimeError as exc:
                     self.send_json(409, {"error": str(exc)})
+            elif path == "/api/firewall":
+                body = self.body_json()
+                action = str(body.get("action") or "")
+                spec = str(body.get("spec") or body.get("value") or "")
+                try:
+                    self.send_json(200, firewall_action(action, spec))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
             elif path == "/api/password":
                 body = self.body_json()
                 old = str(body.get("old", ""))
@@ -2518,6 +2640,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <a href="#" data-tab="overview" class="on">概览</a>
   <a href="#" data-tab="services">服务</a>
   <a href="#" data-tab="plugins">插件</a>
+  <a href="#" data-tab="firewall" data-plugin="firewall" hidden>防火墙</a>
   <a href="#" data-tab="nodes" data-plugin="nodes" hidden>节点</a>
   <a href="#" data-tab="logs">日志</a>
   <a href="#" data-tab="relay" data-plugin="easytier" hidden>EasyTier</a>
@@ -2657,6 +2780,34 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <div id="subBox"></div>
   <h3 class="sec">分享链接</h3>
   <pre id="linksBox">-</pre>
+</section>
+
+<section id="tab-firewall">
+  <h2>防火墙</h2>
+  <p class="small muted">自实现端口防火墙（iptables 内核接口，不依赖 firewalld/ufw/宝塔）：只维护自有链 AMS_FW，默认拒绝时仅放行清单与基础保护端口可达。SSH 与当前面板端口始终保留，规则一次写入内核，零常驻。</p>
+  <div class="grid">
+    <div class="card"><h3>状态</h3><div class="big" id="fwState">-</div><div class="small" id="fwMeta">-</div><div class="small muted" style="margin-top:2px" id="fwTune">-</div></div>
+    <div class="card"><h3>默认策略</h3>
+      <div class="row" style="margin-top:2px"><select id="fwMode"><option value="deny">拒绝（仅放行清单）</option><option value="allow">允许（仅封禁清单）</option></select><button class="mini" id="fwModeBtn">切换</button></div>
+      <div class="small muted" id="fwModeHint">拒绝模式：未列出的端口全部丢弃，封禁清单优先级最高；允许模式：只丢弃封禁清单中的端口。</div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button class="primary" id="fwAuto">一键放行插件端口</button>
+    <button class="mini" id="fwEnable">启用</button>
+    <button class="mini" id="fwDisable">停用</button>
+    <button class="mini" id="fwRefresh">刷新</button>
+    <span class="small muted" id="fwMsg"></span>
+  </div>
+  <h3 class="sec">暴露端口</h3>
+  <table><thead><tr><th>端口</th><th>协议</th><th>来源</th><th>监听</th><th>状态</th><th>操作</th></tr></thead><tbody id="fwRows"></tbody></table>
+  <div class="row" style="margin-top:8px">
+    <input id="fwAddSpec" placeholder="端口/协议，如 8080/tcp 或 8000-8010/udp，可加 @CIDR 限制来源">
+    <button class="mini" id="fwAddAllow">放行</button>
+    <button class="mini danger" id="fwAddDeny">封禁</button>
+  </div>
+  <h3 class="sec">规则快照（AMS_FW）</h3>
+  <pre id="fwRules">-</pre>
 </section>
 
 <section id="tab-logs">
@@ -2976,6 +3127,68 @@ document.getElementById("psettingsSave").onclick=async()=>{
 };
 document.getElementById("psettingsBack").onclick=()=>{loadPlugins();setTab("plugins");};
 
+// ---- 防火墙（插件 firewall，规则由插件脚本维护）
+let FW={installed:false};
+function fwCellRow(p){
+  const acts=[];
+  if(!p.allowed)acts.push(`<button class="mini" data-fwact="allow" data-spec="${escAttr(p.spec)}">放行</button>`);
+  else if(!p.safety)acts.push(`<button class="mini" data-fwact="unallow" data-spec="${escAttr(p.spec)}">移除</button>`);
+  if(p.denied)acts.push(`<button class="mini" data-fwact="undeny" data-spec="${escAttr(p.spec)}">解封</button>`);
+  else acts.push(`<button class="mini danger" data-fwact="deny" data-spec="${escAttr(p.spec)}">封禁</button>`);
+  const lis=p.listening==="public"?`<span class="dot ok"></span>对外监听`:p.listening==="local"?`<span class="dot warn"></span>仅回环`:`<span class="dot"></span>未监听`;
+  const tags=[];
+  if(p.safety)tags.push(`<span class="tag">基础保护</span>`);
+  else if(p.allowed)tags.push(`<span class="dot ok"></span>已放行`);
+  else tags.push(`<span class="dot bad"></span>未放行`);
+  if(p.denied)tags.push(`<span class="tag">已封禁</span>`);
+  const scope=p.scope?`<div class="small muted">@${esc(p.scope)}</div>`:"";
+  return `<tr><td><code>${esc(p.port)}</code></td><td>${esc(p.proto)}${scope}</td><td class="small">${esc(p.source||"-")}</td><td class="small">${lis}</td><td class="small">${tags.join(" ")}</td><td>${acts.join(" ")}</td></tr>`;
+}
+function renderFirewall(d){
+  FW=d||{};
+  const state=document.getElementById("fwState");
+  if(!state)return;
+  if(!FW.installed){
+    state.textContent="未安装";
+    document.getElementById("fwMeta").textContent="-";
+    document.getElementById("fwTune").textContent="-";
+    document.getElementById("fwRows").innerHTML='<tr><td colspan="6" class="muted">防火墙插件未安装</td></tr>';
+    document.getElementById("fwRules").textContent="-";
+    return;
+  }
+  const on=!!FW.enabled, act=!!FW.active;
+  state.innerHTML=(on?'<span class="dot ok"></span>':'<span class="dot bad"></span>')+(on?'已启用':'已停用')+(on&&!act?'<div class="small muted">内核规则未生效</div>':"");
+  document.getElementById("fwMeta").textContent=(FW.mode_label||"")+" · 后端 "+(FW.backend||"无")+" · 规则 "+(FW.rules_count||0)+" 条 · 系统 INPUT "+(FW.policy||"-")+(FW.ipv6_active?" · IPv6 已启用":"");
+  document.getElementById("fwTune").textContent="已放行 "+(FW.ports_allowed||0)+" / "+(FW.ports_total||0)+" 个端口 · 对外监听 "+(FW.listening_public||0)+" 个"+(FW.available?"":" · iptables 不可用");
+  document.getElementById("fwMode").value=FW.mode||"deny";
+  const rows=FW.ports||[];
+  document.getElementById("fwRows").innerHTML=rows.map(fwCellRow).join("")||'<tr><td colspan="6" class="muted">暂无可展示的端口</td></tr>';
+  document.querySelectorAll("#fwRows button[data-fwact]").forEach(b=>{b.onclick=()=>fwAction(b.dataset.fwact,{spec:b.dataset.spec});});
+  document.getElementById("fwRules").textContent=(FW.rules||[]).join("\n")||"（无规则：未启用或尚未应用）";
+}
+async function loadFirewall(){
+  try{renderFirewall(await api("/api/firewall"));}catch(e){toast("防火墙读取失败："+e.message);}
+}
+async function fwAction(action,extra){
+  const msg=document.getElementById("fwMsg");
+  if(msg)msg.textContent="执行中…";
+  try{
+    const r=await api("/api/firewall",{method:"POST",body:Object.assign({action},extra||{})});
+    if(r.firewall)renderFirewall(r.firewall);
+    const last=String(r.output||"").trim().split("\n").filter(Boolean).pop()||"";
+    toast(r.ok?"操作完成"+(last?"："+last:""):"失败："+(last||r.error||""));
+    if(msg)msg.textContent=r.ok?"操作完成："+(last||""):"失败："+(last||r.error||"");
+    if(!r.ok)loadFirewall();
+  }catch(e){toast("失败："+e.message);if(msg)msg.textContent="失败："+e.message;loadFirewall();}
+}
+document.getElementById("fwAuto").onclick=()=>fwAction("auto");
+document.getElementById("fwEnable").onclick=()=>fwAction("enable");
+document.getElementById("fwDisable").onclick=()=>fwAction("disable");
+document.getElementById("fwRefresh").onclick=loadFirewall;
+document.getElementById("fwModeBtn").onclick=()=>fwAction("mode",{spec:document.getElementById("fwMode").value});
+document.getElementById("fwAddAllow").onclick=()=>{const i=document.getElementById("fwAddSpec");if(!i.value.trim())return toast("请输入端口");fwAction("allow",{spec:i.value.trim()});i.value="";};
+document.getElementById("fwAddDeny").onclick=()=>{const i=document.getElementById("fwAddSpec");if(!i.value.trim())return toast("请输入端口");fwAction("deny",{spec:i.value.trim()});i.value="";};
+
 function setTab(name){
   document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.tab===name));
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
@@ -2984,6 +3197,7 @@ function setTab(name){
   if(name==="settings")loadSettings();
   if(name==="plugins")loadPlugins();
   if(name==="relay")loadRelay();
+  if(name==="firewall")loadFirewall();
 }
 document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();if(a.hidden)return;setTab(a.dataset.tab);});
 
@@ -3343,6 +3557,14 @@ def main():
     httpd.daemon_threads = True
     sys.stdout.write(f"AMS panel listening on {BIND}:{PORT}\n")
     sys.stdout.flush()
+    # 面板端口可能被重装改过：启动后异步重应用一次防火墙，确保新面板端口进基础保护，避免锁死
+    if not DRY_RUN and os.path.exists(FW_ENV):
+        def _fw_sync():
+            try:
+                _fw_run(["apply"], timeout=20)
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=_fw_sync, daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

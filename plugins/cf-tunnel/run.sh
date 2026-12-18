@@ -22,21 +22,28 @@ dl_bin() {
   [ -x "$BIN" ] && return 0
   local a; a=$(pick_arch) || die "不支持的架构：$(uname -m)"
   local url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$a"
-  if is_dry; then say "[dry-run] 取 cloudflared（优先内核源，回退 GitHub）"; return 0; fi
+  if is_dry; then say "[dry-run] 取 cloudflared（内核源 → CF 官方仓库 → GitHub）"; return 0; fi
   mkdir -p "$(dirname "$BIN")"
-  # 1) 先跟着内核源（custom / offline 可用；upstream 会自动跳过）
+  # 1) 内核源：已就位（offline/此前 custom 拉过）直接复用；再给 custom 源 30 秒机会，GitHub release 被墙时不会干等
   local ams="$PREFIX/bin/ams" ags="${AGS_HOME:-${AMS_HOME:-$HOME/agsbx}}"
-  if [ -x "$ams" ]; then
-    "$ams" bins stage --only agsbx --require cloudflared >/dev/null 2>&1 || true
-    if [ -x "$ags/cloudflared" ]; then
-      install -m 0755 "$ags/cloudflared" "$BIN"
-      say "cloudflared 取自内核源：$ags/cloudflared"
-      return 0
-    fi
+  if [ -x "$ams" ] && [ ! -x "$ags/cloudflared" ]; then
+    timeout 30 "$ams" bins stage --source custom --only agsbx --require cloudflared >/dev/null 2>&1 || true
   fi
+  if [ -x "$ags/cloudflared" ]; then
+    install -m 0755 "$ags/cloudflared" "$BIN"
+    say "cloudflared 取自内核源：$ags/cloudflared"
+    return 0
+  fi
+  # 2) Cloudflare 官方软件源（pkg.cloudflare.com，走 Cloudflare CDN，GitHub release 不可达时通常仍可用）
+  if dl_pkg_repo "$a"; then
+    "$BIN" --version >/dev/null 2>&1 || die "cloudflared 不可执行"
+    say "cloudflared 取自 Cloudflare 官方软件源（pkg.cloudflare.com）"
+    return 0
+  fi
+  # 3) GitHub release 直链（兜底）
   say "下载 cloudflared：$url"
   if have curl; then
-    curl -fsSL --retry 3 -o "$BIN.tmp" "$url" || die "下载失败（检查网络或代理）"
+    curl -fsSL --retry 2 --connect-timeout 15 --max-time 600 -o "$BIN.tmp" "$url" || die "下载失败（GitHub 直链不可达，建议配置自定义内核源 AMS_SOURCE_CUSTOM_BASE 后重试）"
   elif have wget; then
     wget -qO "$BIN.tmp" "$url" || die "下载失败"
   else
@@ -44,6 +51,49 @@ dl_bin() {
   fi
   chmod 0755 "$BIN.tmp" && mv "$BIN.tmp" "$BIN"
   "$BIN" --version >/dev/null 2>&1 || die "cloudflared 不可执行"
+}
+
+# 从 Cloudflare 官方 apt 仓库取 .deb 并抽出 usr/bin/cloudflared（无 dpkg-deb/ar 时用 python 解 ar）
+dl_pkg_repo() {
+  local a=$1 base="https://pkg.cloudflare.com/cloudflared" file deb tmpd
+  have curl && have python3 && have tar || return 1
+  file=$(curl -fsSL -m 20 "$base/dists/any/main/binary-$a/Packages" 2>/dev/null | awk -F': ' '/^Filename:/{f=$2} END{print f}') || return 1
+  [ -n "$file" ] || return 1
+  deb="$PREFIX/cf-tunnel/cloudflared.deb.tmp"
+  curl -fsSL --retry 1 -m 300 -o "$deb" "$base/$file" 2>/dev/null || { rm -f "$deb"; return 1; }
+  tmpd=$(mktemp -d)
+  if have dpkg-deb; then
+    dpkg-deb -x "$deb" "$tmpd" >/dev/null 2>&1 || true
+  else
+    python3 - "$deb" "$tmpd/data.tar" <<'PY' >/dev/null 2>&1 || true
+import sys
+d = open(sys.argv[1], "rb").read()
+if d[:8] != b"!<arch>\n":
+    sys.exit(1)
+off = 8
+while off + 60 <= len(d):
+    h = d[off:off + 60]
+    name = h[:16].decode("ascii", "ignore").strip().rstrip("/")
+    try:
+        size = int(h[48:58])
+    except ValueError:
+        break
+    off += 60
+    if name.startswith("data.tar"):
+        open(sys.argv[2], "wb").write(d[off:off + size])
+        sys.exit(0)
+    off += size + (size % 2)
+sys.exit(1)
+PY
+    if [ -s "$tmpd/data.tar" ]; then
+      tar -xf "$tmpd/data.tar" -C "$tmpd" ./usr/bin/cloudflared >/dev/null 2>&1 || tar -xf "$tmpd/data.tar" -C "$tmpd" usr/bin/cloudflared >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ -x "$tmpd/usr/bin/cloudflared" ]; then
+    install -m 0755 "$tmpd/usr/bin/cloudflared" "$BIN"
+  fi
+  rm -rf "$tmpd" "$deb"
+  [ -x "$BIN" ]
 }
 
 sync_routes() {

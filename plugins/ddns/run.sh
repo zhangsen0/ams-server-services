@@ -95,8 +95,21 @@ do_tick() {
     say "已更新 $record → $ip"
   else
     cf_call POST "$api" --data "{\"type\":\"$rtype\",\"name\":\"$record\",\"content\":\"$ip\",\"ttl\":$ttl,\"proxied\":false}"
-    { [ "$CF_CODE" = "200" ] && cf_ok "$CF_BODY"; } || die "创建记录失败（HTTP $CF_CODE：$(cf_msg "$CF_BODY")）"
-    say "已创建 $record → $ip"
+    if [ "$CF_CODE" = "200" ] && cf_ok "$CF_BODY"; then
+      say "已创建 $record → $ip"
+    else
+      # 定时器刚启用时会立刻触发一次，与本函数的首次同步撞车：记录已被另一路创建（HTTP 400 已存在），
+      # 此时重新查一次 ID 转为更新，避免误报安装失败。
+      cf_call GET "$api?type=$rtype&name=$record"
+      id=$(printf '%s' "$CF_BODY" | tr ',' '\n' | grep '"id"' | head -n1 | sed 's/.*"id":"\([^"]*\)".*/\1/')
+      if [ "$CF_CODE" = "200" ] && cf_ok "$CF_BODY" && [ -n "$id" ]; then
+        cf_call PUT "$api/$id" --data "{\"type\":\"$rtype\",\"name\":\"$record\",\"content\":\"$ip\",\"ttl\":$ttl,\"proxied\":false}"
+        { [ "$CF_CODE" = "200" ] && cf_ok "$CF_BODY"; } || die "更新记录失败（HTTP $CF_CODE：$(cf_msg "$CF_BODY")）"
+        say "已更新 $record → $ip"
+      else
+        die "创建记录失败（HTTP $CF_CODE：$(cf_msg "$CF_BODY")）"
+      fi
+    fi
   fi
   env_save "$ENVF" P_LASTIP "$ip"
 }

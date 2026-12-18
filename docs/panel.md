@@ -69,6 +69,8 @@ ssh -L 18080:127.0.0.1:18080 root@服务器
 | POST | `/api/service` | `{"name":"xr","action":"restart"}` |
 | POST | `/api/apply` | 重新部署 |
 | POST | `/api/password` | `{"old":"...","new":"..."}` |
+| GET | `/api/firewall` | 防火墙状态、暴露端口与规则快照（插件未装返回 `installed=false`） |
+| POST | `/api/firewall` | `{"action":"auto\|apply\|enable\|disable\|mode\|allow\|unallow\|deny\|undeny","spec":"8080/tcp"}` |
 | GET | `/healthz` | 探活，无需登录 |
 
 `/api/apply` 请求体：

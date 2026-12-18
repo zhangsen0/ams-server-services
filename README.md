@@ -9,7 +9,7 @@
 128M 小鸡建议只开 2 个协议（vlpt + hypt ≈ 93MB）
 ```
 
-当前版本 `1.8.0`。
+当前版本 `1.9.0`。
 
 ---
 
@@ -133,7 +133,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-内置 21 个插件（`plugins/_template` 是模板，不加载）：
+内置 22 个插件（`plugins/_template` 是模板，不加载）：
 
 | 插件 | 说明 | 常驻 |
 |---|---|---|
@@ -149,6 +149,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 | `sync` | rsync 定时同步 | 无 |
 | `fail2ban-lite` | SSH 防爆破（失败统计 + iptables 封禁） | 无 |
 | `portfwd` | 内核 NAT 端口转发 | 无 |
+| `firewall` | 自实现端口防火墙（iptables 内核接口，不依赖 firewalld/ufw/宝塔）：默认拒绝 + 白名单、一键放行已装插件端口（面板管理页） | 无 |
 | `ssh-harden` | SSH 端口 / 密码 / root 策略加固 | 无 |
 | `sshtunnel` | 反向 SSH 隧道（无公网 IP 场景） | 有 |
 | `healthcheck` | 内存 / 磁盘 / 面板可达性自检 + webhook | 无 |
