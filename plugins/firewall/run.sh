@@ -615,7 +615,7 @@ EOF
   printf '{"backend":"%s","available":%s,"enabled":%s,"active":%s,"ipv6_active":%s,"mode":"%s","policy":"%s","allow":"%s","deny":"%s","safety":"%s","ports":[%s],"rules":[%s],"rules_count":%d,"ports_total":%d,"ports_allowed":%d,"listening_public":%d,"stale":"%s","stale_count":%d}\n' \
     "$(json_esc "$backend")" "$(bool_json "$(v4_ok && echo 1 || echo 0)")" "$(bool_json "$enabled")" "$(bool_json "$active")" "$(bool_json "$ipv6_active")" \
     "$mode" "$(json_esc "${policy:-UNKNOWN}")" "$(json_esc "$allow")" "$(json_esc "$deny")" "$(json_esc "$safety")" \
-"$jrows" "$jrules" "$rules_count" "$total" "$allowed_count" "$listen_pub" "$(json_esc "$stale")" "$(printf '%s' "$stale" | tr ',' '\n' | sed '/^$/d' | wc -l | tr -d ' ')"
+"$jrows" "$jrules" "$rules_count" "$total" "$allowed_count" "$listen_pub" "$(json_esc "$stale")" "$(printf '%s' "$stale" | tr ',' '\n' | grep -c .)"
 }
 
 json_esc() {
@@ -650,6 +650,7 @@ case "${1:-}" in
     env_save "$ENVF" P_ENABLED 0
     do_apply ;;
   auto) do_auto ;;
+  prune) do_prune ;;
   set-mode) shift; do_mode "${1-}" ;;
   allow) shift; do_allow "${1-}" ;;
   unallow) shift; do_unallow "${1-}" ;;
