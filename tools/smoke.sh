@@ -178,6 +178,10 @@ else
     echo "FAIL nodes 参数保存（$code / $post_kind）$(head -c 160 "$TMP/body")"; fail=1
 fi
 
+# 参数页不提交 ports 时（真实页面就是这样），端口必须沿用 nodes.env / 协议默认值
+code=$(post_api /api/plugin/settings '{"name":"nodes","values":{"protocols":["hypt"],"uuid":"","name":"","argo":"","argo_domain":"","argo_token":"","warp":""}}')
+[[ "$code" == "200" ]] && echo "ok   nodes 参数保存缺 ports 时沿用原端口（200）" || { echo "FAIL nodes 缺 ports（$code）$(head -c 160 "$TMP/body")"; fail=1; }
+
 # settings 必填：ddns 的 zone/record 为空时必须在保存阶段 400，而不是跑脚本后退出码 1
 printf "P_TOKEN='tok'\nP_ZONE=''\nP_RECORD=''\nP_EVERY='5'\n" > "$TMP/conf/plugins/ddns.env"
 chmod 600 "$TMP/conf/plugins/ddns.env"

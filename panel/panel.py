@@ -1004,7 +1004,15 @@ def _apply_settings_save(man, raw, form):
     if not isinstance(protos, list) or not protos:
         raise ValueError("至少选择一个节点")
     protos = [str(x) for x in protos]
+    # 参数页不暴露逐协议端口输入：未提交的端口沿用 nodes.env 现有值，
+    # 新选的协议没有历史端口时用 protocols.tsv 的默认端口，避免「保存=端口无效」。
+    cur_ports = {p["key"]: p["port"] for p in _ports_pairs(conf.get("AMS_PORTS"))}
+    default_ports = {p["key"]: str(p.get("default_port") or "") for p in PROTOCOLS}
     ports = raw.get("ports") if isinstance(raw.get("ports"), dict) else {}
+    ports = {str(k): str(v).strip() for k, v in ports.items() if str(v).strip()}
+    for proto in protos:
+        if not ports.get(proto):
+            ports[proto] = cur_ports.get(proto) or default_ports.get(proto, "")
     data = dict(_form_validate(form, raw))
     data["protocols"] = protos
     data["ports"] = ports
