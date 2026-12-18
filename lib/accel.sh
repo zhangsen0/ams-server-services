@@ -29,7 +29,7 @@ accel_template() { # 输出当前模板（空 = 关闭）
 }
 
 accel_url() { # url -> 加速后的 URL；不适用时原样输出
-    local url="$1" tpl host h hit=0
+    local url="$1" tpl host h hit=0 out
     tpl="$(accel_template)"
     [ -n "$tpl" ] || { printf '%s' "$url"; return 0; }
     case "$url" in
@@ -43,11 +43,17 @@ accel_url() { # url -> 加速后的 URL；不适用时原样输出
     done
     [ "$hit" = 1 ] || { printf '%s' "$url"; return 0; }
     case "$tpl" in
-        *'${ams-url}'*) printf '%s' "${tpl//\$\{ams-url\}/$url}" ;;
-        *'{ams-url}'*)  printf '%s' "${tpl//\{ams-url\}/$url}" ;;
-        *'${url}'*)     printf '%s' "${tpl//\$\{url\}/$url}" ;;
-        *'{url}'*)      printf '%s' "${tpl//\{url\}/$url}" ;;
-        *'$URL'*)       printf '%s' "${tpl//\$URL/$url}" ;;
-        *)              printf '%s%s' "$tpl" "$url" ;;
+        *'${ams-url}'*) out="${tpl//\$\{ams-url\}/$url}" ;;
+        *'{ams-url}'*)  out="${tpl//\{ams-url\}/$url}" ;;
+        *'${url}'*)     out="${tpl//\$\{url\}/$url}" ;;
+        *'{url}'*)      out="${tpl//\{url\}/$url}" ;;
+        *'$URL'*)       out="${tpl//\$URL/$url}" ;;
+        *)              out="$tpl$url" ;;
     esac
+    # `https://gh-proxy.com/#https://github.com/...` 里的 # 只是模板占位分隔符，
+    # 真发出去会被当 fragment 丢掉（服务端只看得到 /），所以这里归一化成路径形式。
+    case "$out" in
+        *"/#"http://*|*"/#"https://*) out="${out/\/#http/\/http}" ;;
+    esac
+    printf '%s' "$out"
 }

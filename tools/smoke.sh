@@ -123,7 +123,7 @@ amsc_en=$(bash -c 'set -a; . "$1"; set +a; . "$2"; accel_url https://github.com/
 [[ "$amsc_en" == "https://github.com/a/b.zip" ]] && echo "ok   accel off 时原样返回" || { echo "FAIL accel off：$amsc_en"; fail=1; }
 code=$(post_src '{"accelerator":"https://gh-proxy.com/#${ams-url}"}')
 acc_def=$(bash -c 'set -a; . "$1"; set +a; . "$2"; accel_url https://github.com/a/b.zip' _ "$TMP/sources.env" "$PWD/lib/accel.sh")
-[[ "$acc_def" == "https://gh-proxy.com/#https://github.com/a/b.zip" ]] && echo "ok   accel 默认模板替换" || { echo "FAIL accel 默认：$acc_def"; fail=1; }
+[[ "$acc_def" == "https://gh-proxy.com/https://github.com/a/b.zip" ]] && echo "ok   accel 默认模板替换（# 归一化为路径）" || { echo "FAIL accel 默认：$acc_def"; fail=1; }
 acc_skip=$(bash -c 'set -a; . "$1"; set +a; . "$2"; accel_url https://example.com/x.zip' _ "$TMP/sources.env" "$PWD/lib/accel.sh")
 [[ "$acc_skip" == "https://example.com/x.zip" ]] && echo "ok   accel 非 GitHub 不改写" || { echo "FAIL accel 非 GitHub：$acc_skip"; fail=1; }
 
