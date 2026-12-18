@@ -2733,6 +2733,11 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 pre{background:var(--pre);border:1px solid var(--line);border-radius:10px;padding:13px;overflow:auto;max-height:420px;font-size:12px;white-space:pre-wrap;word-break:break-all}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .row>*{margin:0}
+/* 同一行控件统一高度：输入框/下拉/按钮不再一大一小 */
+.row>input:not([type=checkbox]):not([type=radio]),.row>select,.row>button{height:37px;box-sizing:border-box;font-size:13px}
+.row>input:not([type=checkbox]):not([type=radio]),.row>select{flex:0 1 auto;min-width:190px;max-width:420px;padding:0 10px}
+.row>select{padding-right:32px;line-height:35px}
+.row>button,.row>button.mini{padding:0 13px;line-height:35px}
 .spacer{flex:1}
 .muted{color:var(--muted)}
 .small{font-size:12px}
@@ -2747,6 +2752,8 @@ pre{background:var(--pre);border:1px solid var(--line);border-radius:10px;paddin
 .field label{font-size:12px;color:var(--muted);line-height:1.4}
 .field input,.field select{margin-top:auto;width:100%;max-width:420px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);color:var(--text);font:inherit;line-height:1.55;box-sizing:border-box}
 .field input[type=checkbox]{width:16px;height:16px;margin:0;padding:0;accent-color:#2563eb}
+/* 通用输入框：不在 .field/.linkbox/.proto 里的裸 input 也要跟主题一致（此前用浏览器原生样式，行内与按钮对不齐） */
+:where(input:not([type=checkbox]):not([type=radio]),textarea){font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);color:var(--text);line-height:1.55;box-sizing:border-box}
 select{font:inherit;line-height:1.55;padding:8px 32px 8px 10px;border-radius:8px;border:1px solid var(--line);background-color:var(--input);color:var(--text);max-width:100%;-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center;cursor:pointer;transition:border-color .15s,box-shadow .15s}
 select:hover{border-color:var(--muted)}
 select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.16)}

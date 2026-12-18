@@ -537,6 +537,18 @@ svc_unit() {
     esac
 }
 
+# 只用于取日志：插件服务的 unit 名与插件声明的 name 相同，未知名字直接透传，
+# 交给 journalctl / 日志文件兜底，不再把插件服务判成非法。
+log_unit() {
+    case "$1" in
+        xr|sb|argo|ams-panel|et|etmgr) echo "$1" ;;
+        panel) echo "ams-panel" ;;
+        easytier) echo "et" ;;
+        all|"") echo "" ;;
+        *) echo "$1" ;;
+    esac
+}
+
 cmd_service() {
     local action="$1" target="${2:-all}"
     need_root
@@ -620,15 +632,23 @@ cmd_service() {
 
 cmd_logs() {
     local name="${1:-xr}" n="${2:-80}" unit file
-    unit="$(svc_unit "$name")"
-    if has_systemd && systemctl cat "$unit" >/dev/null 2>&1; then
-        journalctl -u "$unit" -n "$n" --no-pager -o cat 2>/dev/null && return
+    unit="$(log_unit "$name")"
+    # 插件声明的服务（openclaw-node/ams-sshtunnel/cf-tunnel…）unit 名即服务名，
+    # 不能走 svc_unit 的固定白名单，否则面板日志页对插件服务直接报「未知服务」。
+    if has_systemd && [[ -n "$unit" ]] && systemctl cat "$unit" >/dev/null 2>&1; then
+        local jout
+        jout="$(journalctl -u "$unit" -n "$n" --no-pager -o cat 2>/dev/null)"
+        if [[ -n "${jout//[[:space:]]/}" ]]; then
+            printf '%s\n' "$jout"
+            return
+        fi
     fi
     case "$name" in
         argo) file="$AGS_HOME/argo.log" ;;
         et) file="$ET_HOME/logs/core.log" ;;
         etmgr) file="$ET_HOME/logs/etmgr.log" ;;
         panel) file="$LOG_DIR/panel.log" ;;
+        firewall) file="$LOG_DIR/ams-firewall.log" ;;
         *) file="$LOG_DIR/$name.log" ;;
     esac
     [[ -f "$file" ]] && tail -n "$n" "$file" || echo "没有可用日志（$name）"
