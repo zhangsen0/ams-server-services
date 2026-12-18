@@ -4,7 +4,7 @@
 #
 #  目标：128M 内存起的 VPS / NAT 小鸡
 #  组成：argosbx 原生内核（Xray + Sing-box）+ 轻量管理面板
-#        + 可选 EasyTier 中继（core + etmgr 管理页）
+#        + 可选 EasyTier 中继（core；管理页已并入面板，不再单独开端口）
 #  不安装：宝塔面板、gost、watchdog、Docker、数据库
 #
 #  默认只安装管理面板；节点按需再装：
@@ -65,10 +65,10 @@ usage() {
   --argo-token TOKEN    固定 Argo 隧道 Token
   --warp VALUE          WARP 出站组合，如 sx / s / x
   --no-warp             关闭并清除已保存的 WARP 配置
-  --easytier            额外安装 EasyTier 中继（core + etmgr 管理页）
+  --easytier            额外安装 EasyTier 中继 core（管理入口在面板 EasyTier 页）
   --no-easytier         不安装 EasyTier 中继（默认）
   --et-port PORT        EasyTier 中继端口（默认 30168，TCP+UDP）
-  --etmgr-port PORT     etmgr 管理页端口（默认 30291）
+  --etmgr-port PORT     已废弃（etmgr 不再单独监听端口，保留仅为兼容旧脚本）
   --dry-run             只校验参数并打印摘要，不安装
   -h, --help            显示帮助
 
@@ -471,13 +471,11 @@ if (( INTERACTIVE )); then
 
     echo
     echo "EasyTier 中继（可选，额外占用 50–80MB，128M 机器不建议与节点同机）"
-    read -r -p "安装 EasyTier 中继 + etmgr 管理页？[y/N]：" yn || true
+    read -r -p "安装 EasyTier 中继？[y/N]（管理入口在面板 EasyTier 页，不单独开端口）：" yn || true
     if [[ "$yn" =~ ^[Yy] ]]; then
         EASYTIER=1
         read -r -p "  中继端口（回车=${ET_PORT}，TCP+UDP）：" v || true
         ET_PORT="${v:-$ET_PORT}"
-        read -r -p "  etmgr 管理页端口（回车=${ETMGR_PORT}）：" v || true
-        ETMGR_PORT="${v:-$ETMGR_PORT}"
     else
         EASYTIER=0
     fi
@@ -588,13 +586,10 @@ fi
 # EasyTier 端口同样可改，但不能与已有端口撞
 if (( EASYTIER )); then
     valid_port "$ET_PORT" || die "中继端口无效：$ET_PORT"
-    valid_port "$ETMGR_PORT" || die "etmgr 端口无效：$ETMGR_PORT"
-    [[ "$ET_PORT" == "$ETMGR_PORT" ]] && die "中继端口与 etmgr 端口不能相同：$ET_PORT"
     for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
         [[ "${FINAL_PORT[$k]}" == "$ET_PORT" ]] && die "中继端口与 $k 节点端口重复：$ET_PORT"
-        [[ "${FINAL_PORT[$k]}" == "$ETMGR_PORT" ]] && die "etmgr 端口与 $k 节点端口重复：$ETMGR_PORT"
     done
-    (( PANEL )) && { [[ "$PANEL_PORT" == "$ET_PORT" || "$PANEL_PORT" == "$ETMGR_PORT" ]] && die "面板端口与 EasyTier 端口重复"; }
+    (( PANEL )) && [[ "$PANEL_PORT" == "$ET_PORT" ]] && die "面板端口与 EasyTier 端口重复"
 fi
 
 # 摘要
@@ -608,7 +603,7 @@ fi
 echo "  管理面板: $([[ $PANEL == 1 ]] && echo "端口 $PANEL_PORT" || echo 不安装)"
 echo "  Argo 隧道: ${ARGO_KEY:-关闭}"
 echo "  WARP 出站: ${WARP_VAL:-关闭}"
-echo "  EasyTier 中继: $([[ $EASYTIER == 1 ]] && echo "端口 $ET_PORT（TCP+UDP），etmgr $ETMGR_PORT" || echo 不安装)"
+echo "  EasyTier 中继: $([[ $EASYTIER == 1 ]] && echo "端口 $ET_PORT（TCP+UDP），管理页在面板 EasyTier 页" || echo 不安装)"
 (( ${#SEL_KEYS[@]} )) && echo "  UUID: $UUID_ARG"
 echo "  内核源: ${KERNEL_SOURCE:-$( [[ -f /etc/ams/sources.env ]] && awk -F= '$1=="AMS_SOURCE_DEFAULT"{gsub(/[\047\"]/,"",$2);print $2}' /etc/ams/sources.env || echo upstream )}"
 echo "========================================="

@@ -171,11 +171,9 @@ collect_declared() {
     case "$key" in hypt|tupt|xupt) proto=udp ;; *) proto=tcp ;; esac
     printf '%s/%s|节点 %s\n' "$port" "$proto" "$key"
   done
-  # EasyTier 中继：ET_PORT 同时监听 TCP+UDP，etmgr 管理端口 TCP
+  # EasyTier 中继：ET_PORT 同时监听 TCP+UDP（管理页在 ams 面板内，无独立端口）
   v=$(file_key "$CONF_DIR/easytier.env" ET_PORT "")
   if is_port "$v"; then printf '%s/tcp|EasyTier\n%s/udp|EasyTier\n' "$v" "$v"; fi
-  v=$(file_key "$CONF_DIR/easytier.env" ETMGR_PORT "")
-  is_port "$v" && printf '%s/tcp|EasyTier 管理\n' "$v"
   # 端口转发 P_RULES=proto:port:tip:tport,...
   raw=$(file_key "$PDIR/portfwd.env" P_RULES "")
   raw=$(printf '%s' "$raw" | sed "s/[\"']//g" | tr ',; ' '\n\n\n')

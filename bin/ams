@@ -654,6 +654,247 @@ cmd_logs() {
     [[ -f "$file" ]] && tail -n "$n" "$file" || echo "没有可用日志（$name）"
 }
 
+# ---------------------------------------------------------------- 升级
+# 面板与插件都从「同一个源」拉发布包升级：
+#   upstream  官方上游（GitHub 仓库 main 归档包）
+#   custom    $AMS_SOURCE_CUSTOM_BASE/ams.tar.gz（可选 ams.tar.gz.sha256）
+#   offline   $AMS_SOURCE_OFFLINE_DIR/ams.tar.gz（只读本机，不联网）
+# 升级只覆盖程序文件（bin/lib/panel/plugins/systemd/extras/VERSION），
+# 不动 /etc/ams 下的配置、密码与插件 env。
+UPSTREAM_TARBALL="${AMS_UPGRADE_UPSTREAM:-https://github.com/zhangsen0/ams-server-services/archive/refs/heads/main.tar.gz}"
+UPGRADE_BACKUP_ROOT="${AMS_UPGRADE_BACKUP_DIR:-/var/backups/ams}"
+
+ver_newer() { # 候选 当前 -> 0 表示候选更新
+    [[ -n "$1" && -n "$2" ]] || return 1
+    [[ "$1" == "$2" ]] && return 1
+    [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
+}
+
+plugin_ver() { # plugin.json -> version（文件不存在返回空串，不当作错误）
+    sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1 || true
+}
+
+upgrade_fetch() { # 源 -> 打印解压后的根目录，UP_TMP 记录临时目录
+    local spec kind loc tmp tgz root want got
+    spec="$(source_spec "$1")" || die "未知升级源：$1（upstream / custom / offline，或 http(s):// 地址、绝对目录）"
+    kind="${spec%% *}"; loc="${spec#* }"
+    tmp="$(mktemp -d /tmp/ams-upgrade.XXXXXX)"
+    tgz="$tmp/ams.tar.gz"
+    case "$kind" in
+        upstream)
+            fetch_url "$UPSTREAM_TARBALL" "$tgz" || die "下载升级包失败：$UPSTREAM_TARBALL"
+            ;;
+        http)
+            [[ -n "${loc// /}" ]] || die "升级源 custom 未配置地址（在 $SOURCES_ENV 设置 AMS_SOURCE_CUSTOM_BASE）"
+            fetch_url "${loc%/}/ams.tar.gz" "$tgz" || die "下载升级包失败：${loc%/}/ams.tar.gz"
+            if command -v curl >/dev/null 2>&1 &&
+               curl -fsSL --max-time 20 -o "$tmp/sha" "${loc%/}/ams.tar.gz.sha256" 2>/dev/null; then
+                want="$(awk '{print $1}' "$tmp/sha")"
+                got="$(sha256sum "$tgz" | awk '{print $1}')"
+                [[ "$want" == "$got" ]] || die "升级包 sha256 校验失败"
+            fi
+            ;;
+        dir)
+            [[ -f "$loc/ams.tar.gz" ]] || die "离线目录缺少升级包：$loc/ams.tar.gz"
+            cp -f "$loc/ams.tar.gz" "$tgz"
+            if [[ -f "$loc/ams.tar.gz.sha256" ]]; then
+                want="$(awk '{print $1}' "$loc/ams.tar.gz.sha256")"
+                got="$(sha256sum "$tgz" | awk '{print $1}')"
+                [[ "$want" == "$got" ]] || die "升级包 sha256 校验失败"
+            fi
+            ;;
+    esac
+    tar xzf "$tgz" -C "$tmp" || die "解压升级包失败"
+    root="$(dirname "$(find "$tmp" -maxdepth 3 -name VERSION -type f | head -1)")"
+    [[ -f "$root/bin/ams" && -f "$root/panel/panel.py" && -f "$root/VERSION" ]] ||
+        die "升级包结构不完整（缺 VERSION / bin/ams / panel/panel.py）"
+    UP_TMP="$tmp"
+    echo "$root"
+}
+
+upgrade_check_json() { # root 源名
+    local root="$1" src="$2" cur latest out id nv cv first=1
+    cur="$(cat "$PREFIX/VERSION" 2>/dev/null || echo dev)"
+    latest="$(cat "$root/VERSION" 2>/dev/null || echo dev)"
+    out="{\"source\":\"$src\",\"panel\":{\"current\":\"$cur\",\"latest\":\"$latest\",\"update\":"
+    if ver_newer "$latest" "$cur"; then out+="true"; else out+="false"; fi
+    out+="},\"plugins\":{"
+    for d in "$root"/plugins/*/; do
+        id="$(basename "$d")"
+        case "$id" in _template) continue ;; esac
+        [[ -f "$d/plugin.json" ]] || continue
+        nv="$(plugin_ver "$d/plugin.json")"
+        cv="$(plugin_ver "$PREFIX/plugins/$id/plugin.json")"
+        (( first )) || out+=","
+        first=0
+        out+="\"$id\":{\"current\":\"$cv\",\"latest\":\"$nv\",\"update\":"
+        if [[ -z "$cv" ]] || ver_newer "$nv" "$cv"; then out+="true"; else out+="false"; fi
+        out+="}"
+    done
+    out+="}}"
+    printf '%s\n' "$out"
+}
+
+upgrade_check_text() { # root 源名
+    local root="$1" src="$2" cur latest id nv cv
+    cur="$(cat "$PREFIX/VERSION" 2>/dev/null || echo dev)"
+    latest="$(cat "$root/VERSION" 2>/dev/null || echo dev)"
+    printf '源：%s\n面板：当前 %s / 最新 %s%s\n' "$src" "$cur" "$latest" \
+        "$(ver_newer "$latest" "$cur" && echo '（可升级）' || echo '（已最新）')"
+    for d in "$root"/plugins/*/; do
+        id="$(basename "$d")"
+        case "$id" in _template) continue ;; esac
+        [[ -f "$d/plugin.json" ]] || continue
+        nv="$(plugin_ver "$d/plugin.json")"
+        cv="$(plugin_ver "$PREFIX/plugins/$id/plugin.json")"
+        if [[ -z "$cv" ]]; then
+            printf '  插件 %-18s 未安装（包内 %s）\n' "$id" "$nv"
+        elif ver_newer "$nv" "$cv"; then
+            printf '  插件 %-18s %s -> %s\n' "$id" "$cv" "$nv"
+        fi
+    done
+}
+
+upgrade_apply_panel() { # root
+    local root="$1" f
+    install -d -m 0755 "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/panel" "$PREFIX/systemd" \
+        "$PREFIX/vendor/argosbx" "$PREFIX/extras/easytier" "$PREFIX/easytier"
+    install -m 0755 "$root/bin/ams" "$PREFIX/bin/ams"
+    for f in "$root"/lib/*.tsv "$root"/lib/*.sh; do
+        [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/lib/$(basename "$f")"
+    done
+    install -m 0644 "$root/panel/panel.py" "$PREFIX/panel/panel.py"
+    for f in "$root"/systemd/*.service; do
+        [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/systemd/$(basename "$f")"
+    done
+    install -m 0644 "$root/VERSION" "$PREFIX/VERSION"
+    for f in "$root"/vendor/argosbx/*; do
+        [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/vendor/argosbx/$(basename "$f")"
+    done
+    if [[ -d "$root/extras/easytier" ]]; then
+        for f in etctl run-core.sh start.sh stop.sh; do
+            [[ -f "$root/extras/easytier/$f" ]] || continue
+            install -m 0755 "$root/extras/easytier/$f" "$PREFIX/extras/easytier/$f"
+            install -m 0755 "$root/extras/easytier/$f" "$PREFIX/easytier/$f"
+        done
+        [[ -f "$root/extras/easytier/etmgr.py" ]] &&
+            install -m 0644 "$root/extras/easytier/etmgr.py" "$PREFIX/extras/easytier/etmgr.py" &&
+            install -m 0644 "$root/extras/easytier/etmgr.py" "$PREFIX/easytier/etmgr.py"
+    fi
+    [[ "$PREFIX" == "/opt/ams" ]] && ln -sfn "$PREFIX/bin/ams" /usr/local/bin/ams 2>/dev/null || true
+}
+
+upgrade_apply_plugins() { # root 备份目录 [only]
+    local root="$1" backup="$2" only="${3:-}" d id
+    install -d -m 0700 "$backup/plugins"
+    for d in "$root"/plugins/*/; do
+        id="$(basename "$d")"
+        case "$id" in _template) continue ;; esac
+        [[ -f "$d/plugin.json" || "$id" == "_shared" ]] || continue
+        if [[ -n "$only" && "$id" != "$only" && "$id" != "_shared" ]]; then continue; fi
+        if [[ -d "$PREFIX/plugins/$id" ]]; then
+            mv "$PREFIX/plugins/$id" "$backup/plugins/$id"
+        fi
+        install -d -m 0755 "$PREFIX/plugins/$id"
+        cp -a "$d." "$PREFIX/plugins/$id/"
+        echo "[ams] 已更新插件：$id"
+    done
+    find "$PREFIX/plugins" -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod 0755 {} + 2>/dev/null || true
+    find "$PREFIX/plugins" -type f -name 'plugin.json' -exec chmod 0644 {} + 2>/dev/null || true
+}
+
+upgrade_restart_units() { # root [only]
+    local root="$1" only="${2:-}" d id unit
+    has_systemd || return 0
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    for d in "$root"/plugins/*/; do
+        id="$(basename "$d")"
+        case "$id" in _template) continue ;; esac
+        [[ -f "$d/plugin.json" ]] || continue
+        if [[ -n "$only" && "$id" != "$only" ]]; then continue; fi
+        for unit in $(sed -n 's/.*"unit"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$d/plugin.json"); do
+            if systemctl is-active --quiet "$unit" 2>/dev/null; then
+                systemctl restart "$unit" >/dev/null 2>&1 || warn "重启服务失败：$unit"
+                echo "[ams] 已重启服务：$unit"
+            fi
+        done
+    done
+}
+
+upgrade_migrate() {
+    # 1.11.0：etmgr 独立管理页下线（并入面板 EasyTier 页），清理老机器上的 unit 与端口声明
+    if [[ -f /etc/systemd/system/etmgr.service ]]; then
+        if has_systemd; then
+            systemctl disable --now etmgr >/dev/null 2>&1 || true
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        rm -f /etc/systemd/system/etmgr.service
+        echo "[ams] 已移除旧 etmgr 管理页服务（管理入口在面板 EasyTier 页）"
+    fi
+    if [[ -f "$ET_ENV_FILE" ]] && grep -q '^ETMGR_PORT=' "$ET_ENV_FILE" 2>/dev/null; then
+        sed -i '/^ETMGR_PORT=/d' "$ET_ENV_FILE"
+        echo "[ams] 已清理 easytier.env 的 ETMGR_PORT"
+    fi
+}
+
+cmd_upgrade() {
+    need_root
+    local source="" do_panel=0 do_plugins=0 only="" check=0 json=0 force=0 restart=1
+    local root cur latest ts backup
+    while (( $# )); do
+        case "$1" in
+            --source) source="${2:-}"; shift 2 ;;
+            --panel)  do_panel=1; shift ;;
+            --plugins) do_plugins=1; shift ;;
+            --only)   only="${2:-}"; do_plugins=1; shift 2 ;;
+            --check)  check=1; shift ;;
+            --json)   json=1; shift ;;
+            --force)  force=1; shift ;;
+            --no-restart) restart=0; shift ;;
+            --yes|-y) shift ;;
+            *) die "未知参数：$1" ;;
+        esac
+    done
+    (( do_panel || do_plugins )) || { do_panel=1; do_plugins=1; }
+    [[ -n "$source" ]] || source="$(source_default)"
+    (( check )) || log "升级源：$source"
+    root="$(upgrade_fetch "$source")"
+    if (( check )); then
+        if (( json )); then upgrade_check_json "$root" "$source"; else upgrade_check_text "$root" "$source"; fi
+        [[ -n "${UP_TMP:-}" ]] && rm -rf "$UP_TMP"
+        return 0
+    fi
+    cur="$(cat "$PREFIX/VERSION" 2>/dev/null || echo dev)"
+    latest="$(cat "$root/VERSION" 2>/dev/null || echo dev)"
+    if ver_newer "$latest" "$cur" || (( force )); then
+        log "面板：$cur -> $latest"
+        upgrade_apply_panel "$root"
+    else
+        log "面板已是最新（$cur）"
+        do_panel=0
+    fi
+    if (( do_plugins )); then
+        ts="$(date +%Y%m%d-%H%M%S)"
+        backup="$UPGRADE_BACKUP_ROOT/upgrade-$ts"
+        upgrade_apply_plugins "$root" "$backup" "$only"
+        upgrade_restart_units "$root" "$only"
+        log "插件文件已更新（原文件备份：$backup）"
+    fi
+    [[ -n "${UP_TMP:-}" ]] && rm -rf "$UP_TMP"
+    upgrade_migrate
+    if (( do_panel && restart )); then
+        log "重启面板"
+        if has_systemd && systemctl cat ams-panel >/dev/null 2>&1; then
+            systemctl restart ams-panel
+        else
+            cmd_service restart panel >/dev/null 2>&1 || warn "面板自动重启失败，请手动执行：ams restart panel"
+        fi
+        log "完成：面板已重启，版本 $(cat "$PREFIX/VERSION")"
+    else
+        log "完成"
+    fi
+}
+
 cmd_nodes() {
     if [[ -s "$AGS_HOME/jhsub.txt" ]]; then
         cat "$AGS_HOME/jhsub.txt"
@@ -853,6 +1094,9 @@ usage() {
   bins list                 查看各内核二进制是否就位
   bins stage [--source SRC] [--only agsbx|et]
                             按指定源把内核放到位（离线/自定义源用；已存在不覆盖）
+  upgrade [--source SRC] [--check] [--json] [--panel] [--plugins] [--only ID]
+          [--force] [--no-restart]
+            从同一个源升级面板与插件（默认两者）；只覆盖程序文件，不动配置与插件 env
   easytier-install [--et-port N] [--etmgr-port N] [--source SRC]
             安装/更新 EasyTier 中继（core + etmgr），供面板 EasyTier 页使用
   nodes-remove --yes        卸载全部节点（Xray/Sing-box/Argo），保留面板
@@ -886,6 +1130,7 @@ main() {
             done
             cmd_easytier_install "$et_port" "$etmgr_port" "$et_source" ;;
         bins)            cmd_bins "$@" ;;
+        upgrade)         cmd_upgrade "$@" ;;
         nodes-remove)    cmd_nodes_remove "${1:-}" ;;
         argo-remove)     cmd_argo_remove "${1:-}" ;;
         warp-remove)     cmd_warp_remove "${1:-}" ;;

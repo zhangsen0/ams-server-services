@@ -1195,7 +1195,11 @@ def main():
         return 0
     if not os.path.exists(ARGS):
         write_args(conf["node"])
-    host = conf.get("listen_host", "0.0.0.0")
+    # 1.11.0 起管理页并入 ams 面板，本文件只作为数据层被 import；
+    # 需要临时起独立 HTTP 服务时才加 --serve（排障用），避免误起常驻进程占端口。
+    if "--serve" not in sys.argv:
+        return 0
+    host = conf.get("listen_host", "127.0.0.1")
     port = int(conf.get("listen_port", 30291))
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True

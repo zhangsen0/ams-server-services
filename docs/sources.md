@@ -89,3 +89,19 @@ install.sh --source-custom https://example.com/bins
 ```
 
 `apply` 会按所选协议的引擎只 stage 真正需要的二进制（xray / sing-box，选 Argo 才要 cloudflared），缺文件直接失败，不会回退联网。
+
+## 升级也走同一个源（1.11.0）
+
+面板「升级」页签与 `ams upgrade` 复用上面的三源配置（`upstream` / `custom` / `offline`），
+只替换程序文件，不动 `/etc/ams` 的配置、密码与插件 env：
+
+- `upstream`：`https://github.com/zhangsen0/ams-server-services/archive/refs/heads/main.tar.gz`
+  （可用 `AMS_UPGRADE_UPSTREAM` 覆盖）
+- `custom`：`$AMS_SOURCE_CUSTOM_BASE/ams.tar.gz`，同名 `.sha256` 存在则校验
+- `offline`：`$AMS_SOURCE_OFFLINE_DIR/ams.tar.gz`，全程不联网
+
+包内结构就是仓库根（含 `VERSION` / `bin/ams` / `panel/panel.py` / `plugins/`）。
+版本比较用 `sort -V`，只有候选版本更高才升级（`--force` 可强制覆盖）。
+插件目录整体替换，旧目录备份到 `/var/backups/ams/upgrade-<时间>/plugins/<id>`；
+插件声明的 systemd 服务若在运行，会 `daemon-reload` 后自动重启。
+

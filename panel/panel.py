@@ -1349,6 +1349,99 @@ def firewall_action(action, spec=""):
     ok = res is not None and res.returncode == 0
     return {"ok": ok, "output": out or ("操作完成" if ok else "执行失败"), "firewall": firewall_payload()}
 
+# ---- 升级（面板 + 插件）：拉同一个源的发布包，只覆盖程序文件
+UPGRADE_LOG = os.path.join(LOG_DIR, "upgrade.log")
+UPGRADE_ACTIONS = ("check", "panel", "plugins", "all", "plugin")
+
+
+def upgrade_running():
+    res = run(["pgrep", "-f", "ams[ ]upgrade"], timeout=5)
+    return res.returncode == 0
+
+
+def upgrade_state():
+    plugins = []
+    for man in load_plugins().values():
+        st = _state_of(man)
+        plugins.append({
+            "id": man["id"],
+            "name": man.get("name") or man["id"],
+            "version": man.get("version") or "",
+            "installed": bool(st.get("installed")),
+        })
+    plugins.sort(key=lambda x: x["id"])
+    return {
+        "current": read_text(os.path.join(PREFIX, "VERSION"), 32).strip() or "dev",
+        "plugins": plugins,
+        "sources": sources_state(),
+        "running": upgrade_running(),
+        "log": tail(UPGRADE_LOG, 120),
+    }
+
+
+def upgrade_check(src=""):
+    """跑 `ams upgrade --check --json`：唯一一次联网/读盘，之后升级直接复用同一源。"""
+    args = [AMS_BIN, "upgrade", "--check", "--json"]
+    if src:
+        args += ["--source", src]
+    res = run(args, timeout=150)
+    out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    data = None
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+                break
+            except ValueError:
+                continue
+    if data is None:
+        raise ValueError("检查更新失败：" + (out[-300:] or "无输出"))
+    data["running"] = upgrade_running()
+    return data
+
+
+def upgrade_start(action, src="", pid=""):
+    if action == "plugin":
+        if not pid:
+            raise ValueError("缺少插件 ID")
+        args = [AMS_BIN, "upgrade", "--plugins", "--only", pid]
+        label = "升级插件：%s" % pid
+    elif action == "plugins":
+        args = [AMS_BIN, "upgrade", "--plugins"]
+        label = "升级全部插件"
+    elif action == "panel":
+        args = [AMS_BIN, "upgrade", "--panel"]
+        label = "升级面板（完成后自动重启）"
+    else:
+        args = [AMS_BIN, "upgrade"]
+        label = "升级面板与插件"
+    if src:
+        args += ["--source", src]
+    if DRY_RUN:
+        return {"ok": True, "output": "[dry-run] " + " ".join(args), "running": False}
+    os.makedirs(LOG_DIR, exist_ok=True)
+    try:
+        with open(UPGRADE_LOG, "wb") as fh:
+            fh.write((label + "\n").encode("utf-8"))
+    except OSError:
+        pass
+    shell = "%s >>%s 2>&1" % (" ".join(shlex.quote(a) for a in args), shlex.quote(UPGRADE_LOG))
+    if HAS_SYSTEMD:
+        unit = "ams-upgrade-%d" % int(time.time())
+        res = run(["systemd-run", "--unit", unit, "--collect", "/bin/sh", "-c", shell], timeout=15)
+        if res.returncode == 0:
+            return {"ok": True, "output": label + "：已启动", "log": UPGRADE_LOG, "running": True}
+    try:
+        subprocess.Popen(
+            ["/bin/sh", "-c", shell], cwd="/",
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            preexec_fn=os.setsid, env=os.environ.copy(),
+        )
+    except OSError as exc:
+        raise ValueError("启动升级任务失败：" + str(exc))
+    return {"ok": True, "output": label + "：已启动", "log": UPGRADE_LOG, "running": True}
+
 
 def _state_of(man):
     kind = (man.get("probe") or {}).get("kind", "generic")
@@ -2282,6 +2375,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/firewall":
                 if self.require_auth():
                     self.send_json(200, firewall_payload())
+            elif path == "/api/upgrade":
+                if self.require_auth():
+                    self.send_json(200, upgrade_state())
             else:
                 self.send_text(404, "not found")
         except BrokenPipeError:
@@ -2370,6 +2466,20 @@ class Handler(BaseHTTPRequestHandler):
                 spec = str(body.get("spec") or body.get("value") or "")
                 try:
                     self.send_json(200, firewall_action(action, spec))
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+            elif path == "/api/upgrade":
+                body = self.body_json()
+                action = str(body.get("action") or "").strip()
+                source = str(body.get("source") or "").strip()
+                pid = str(body.get("id") or "").strip()
+                try:
+                    if action == "check":
+                        self.send_json(200, upgrade_check(source))
+                    elif action in ("panel", "plugins", "all", "plugin"):
+                        self.send_json(200, upgrade_start(action, source, pid))
+                    else:
+                        self.send_json(400, {"error": "未知操作"})
                 except ValueError as exc:
                     self.send_json(400, {"error": str(exc)})
             elif path == "/api/password":
@@ -2783,6 +2893,7 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   <a href="#" data-tab="nodes" data-plugin="nodes" hidden>节点</a>
   <a href="#" data-tab="logs">日志</a>
   <a href="#" data-tab="relay" data-plugin="easytier" hidden>EasyTier</a>
+  <a href="#" data-tab="upgrade">升级</a>
   <a href="#" data-tab="settings">设置</a>
 </nav>
 <main>
@@ -2996,6 +3107,29 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
   </div>
   <h3 class="sec">输出</h3>
   <pre id="psettingsOut">-</pre>
+</section>
+
+<section id="tab-upgrade">
+  <h2>升级</h2>
+  <p class="small muted">面板与插件从同一个源升级（官方上游 / 自定义源 / 离线目录）。只替换程序文件：<code>/etc/ams</code> 下的配置、面板密码、插件 env 与数据不受影响；插件服务升级后自动重启，面板升级后自动重启面板。</p>
+  <div class="card">
+    <h3>面板与源</h3>
+    <div class="row">
+      <select id="upSource"></select>
+      <button class="mini" id="upCheck">检查更新</button>
+      <button class="primary" id="upPanelBtn">升级面板并重启</button>
+      <span class="small muted" id="upPanelMeta">当前 -</span>
+    </div>
+    <div class="small muted" id="upSourceHint" style="margin-top:8px"></div>
+  </div>
+  <h3 class="sec">插件</h3>
+  <table><thead><tr><th>插件</th><th>当前</th><th>最新</th><th>状态</th><th>操作</th></tr></thead><tbody id="upRows"></tbody></table>
+  <div class="row" style="margin-top:8px">
+    <button class="primary" id="upAllBtn">升级全部插件</button>
+    <span class="small muted" id="upMsg"></span>
+  </div>
+  <h3 class="sec">升级日志</h3>
+  <pre id="upLog">-</pre>
 </section>
 
 <section id="tab-settings">
@@ -3339,6 +3473,87 @@ document.getElementById("fwModeBtn").onclick=()=>fwAction("mode",{spec:document.
 document.getElementById("fwAddAllow").onclick=()=>{const i=document.getElementById("fwAddSpec");if(!i.value.trim())return toast("请输入端口");fwAction("allow",{spec:i.value.trim()});i.value="";};
 document.getElementById("fwAddDeny").onclick=()=>{const i=document.getElementById("fwAddSpec");if(!i.value.trim())return toast("请输入端口");fwAction("deny",{spec:i.value.trim()});i.value="";};
 
+// ---- 升级（面板 + 插件；源与「设置 → 内核源」共用）
+let UP={state:null,check:null,timer:null};
+function upRender(){
+  const st=UP.state||{},ck=UP.check||{},pl=ck.plugins||{};
+  const meta=document.getElementById("upPanelMeta");
+  if(meta)meta.textContent="当前 "+(st.current||"-")+(ck.panel?` · 最新 ${ck.panel.latest}${ck.panel.update?"（可升级）":"（已最新）"}`:"");
+  const sel=document.getElementById("upSource");
+  const src=st.sources||{};
+  if(sel){
+    const prev=sel.value;
+    sel.innerHTML=(src.items||[]).map(s=>`<option value="${escAttr(s.id)}">${esc(s.label)}${s.ready?"":"（未配置）"}</option>`).join("");
+    sel.value=prev||src.default||"upstream";
+  }
+  const item=((src.items||[]).find(x=>x.id===(sel&&sel.value)))||{};
+  const hint=document.getElementById("upSourceHint");
+  if(hint)hint.textContent=["源："+(item.label||"-"),item.detail||"",item.kind==="upstream"?"发布包：GitHub main 归档":(item.base?"位置："+item.base:"")].filter(Boolean).join(" · ");
+  const rows=(st.plugins||[]).map(p=>{
+    const c=pl[p.id],can=!!(c&&c.update);
+    const latest=c?c.latest:'<span class="small muted">-</span>';
+    const btn=`<button class="mini${can?" primary":""}" data-uppid="${escAttr(p.id)}">${can?"升级":"同步"}</button>`;
+    return `<tr><td>${esc(p.name)}</td><td><code>${esc(p.version||"-")}</code></td><td>${c?"<code>"+esc(c.latest)+"</code>":latest}</td><td>${p.installed?'<span class="dot ok"></span>已安装':'<span class="dot"></span>未安装'}</td><td>${btn}</td></tr>`;
+  }).join("");
+  const body=document.getElementById("upRows");
+  if(body){
+    body.innerHTML=rows||'<tr><td colspan="5" class="muted">无插件</td></tr>';
+    body.querySelectorAll("button[data-uppid]").forEach(b=>b.onclick=()=>upStart("plugin",{id:b.dataset.uppid}));
+  }
+}
+async function upLoad(){
+  try{
+    UP.state=await api("/api/upgrade");
+    upRender();
+    const box=document.getElementById("upLog");
+    if(box)box.textContent=UP.state.log||"-";
+    if(UP.state.running)upPoll();
+  }catch(e){toast("读取升级信息失败："+e.message);}
+}
+async function upCheck(){
+  const src=document.getElementById("upSource").value;
+  const msg=document.getElementById("upMsg");
+  if(msg)msg.textContent="检查中…";
+  try{
+    UP.check=await api("/api/upgrade",{method:"POST",body:{action:"check",source:src}});
+    upRender();
+    const up=(UP.check.panel&&UP.check.panel.update)?"面板有新版本":(Object.values(UP.check.plugins||{}).filter(x=>x.update).length+" 个插件有新版本");
+    if(msg)msg.textContent="检查完成："+up;
+  }catch(e){if(msg)msg.textContent="";toast("检查失败："+e.message);}
+}
+function upPoll(){
+  if(UP.timer)return;
+  UP.timer=setInterval(async()=>{
+    try{
+      const d=await api("/api/upgrade");
+      UP.state=d;upRender();
+      const box=document.getElementById("upLog");
+      if(box)box.textContent=d.log||"-";
+      if(!d.running){clearInterval(UP.timer);UP.timer=null;upLoad();}
+    }catch(e){clearInterval(UP.timer);UP.timer=null;}
+  },3000);
+}
+async function upStart(action,extra){
+  const src=document.getElementById("upSource").value;
+  const body=Object.assign({action,source:src},extra||{});
+  if(action==="panel"||action==="all"){
+    if(!confirm("升级面板会替换程序文件并重启面板，页面会短暂中断，继续？"))return;
+  }
+  const msg=document.getElementById("upMsg");
+  if(msg)msg.textContent="启动中…";
+  try{
+    const r=await api("/api/upgrade",{method:"POST",body});
+    toast(r.output||"已启动");
+    if(msg)msg.textContent=r.output||"已启动";
+    upPoll();
+    if(action==="panel"||action==="all")setTimeout(()=>location.reload(),15000);
+  }catch(e){if(msg)msg.textContent="";toast("升级失败："+e.message);}
+}
+document.getElementById("upCheck").onclick=upCheck;
+document.getElementById("upPanelBtn").onclick=()=>upStart("panel");
+document.getElementById("upAllBtn").onclick=()=>upStart("plugins");
+document.getElementById("upSource").onchange=()=>{UP.check=null;upRender();};
+
 function setTab(name){
   document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.tab===name));
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
@@ -3348,6 +3563,7 @@ function setTab(name){
   if(name==="plugins")loadPlugins();
   if(name==="relay")loadRelay();
   if(name==="firewall")loadFirewall();
+  if(name==="upgrade")upLoad();
 }
 document.querySelectorAll("nav a").forEach(a=>a.onclick=e=>{e.preventDefault();if(a.hidden)return;setTab(a.dataset.tab);});
 

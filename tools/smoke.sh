@@ -22,6 +22,8 @@ mkdir -p "$TMP/home" "$TMP/conf" "$TMP/log" "$TMP/prefix" "$TMP/conf/plugins"
 cp -a "$SRC/plugins" "$TMP/prefix/plugins"
 cp -a "$SRC/VERSION" "$TMP/prefix/VERSION"
 cp -a "$SRC/lib" "$TMP/prefix/lib"
+cp -a "$SRC/bin" "$TMP/prefix/bin"
+chmod -R 0755 "$TMP/prefix/bin"
 printf "AMS_PROTOCOLS='hypt'\nAMS_PORTS='hypt=25683'\nAMS_NAME=''\nAMS_ARGO=''\nAMS_WARP=''\n" > "$TMP/conf/nodes.env"
 
 cat > "$TMP/panel.env" <<EOF
@@ -203,6 +205,21 @@ else
 fi
 code=$(post_api /api/firewall '{"action":"allow","spec":"8080/tcp"}')
 [[ "$code" == "200" ]] && grep -q "dry-run" "$TMP/body" && echo "ok   firewall 放行端口（dry-run）" || { echo "FAIL firewall 放行端口（$code）"; fail=1; }
+
+# ---- 升级页：状态接口与非法操作；检查更新走离线目录（不联网） ----
+upj=$(api_get /api/upgrade | json "'%s|%s|%s' % (d.get('current'), len(d.get('plugins') or []), 'True' if (d.get('sources') or {}).get('items') else 'False')")
+[[ "$upj" =~ ^[0-9].*\|[0-9]+\|True$ ]] && echo "ok   upgrade 状态（版本/插件/源）" || { echo "FAIL upgrade 状态：$upj"; fail=1; }
+code=$(post_api /api/upgrade '{"action":"nope"}')
+[[ "$code" == "400" ]] && echo "ok   upgrade 非法操作被拒（400）" || { echo "FAIL upgrade 非法操作未拒（$code）"; fail=1; }
+mkdir -p "$TMP/updist" "$TMP/upsrc"
+tar czf "$TMP/updist/ams.tar.gz" -C "$SRC" bin lib panel plugins systemd extras vendor VERSION install.sh 2>/dev/null
+code=$(post_api /api/upgrade "{\"action\":\"check\",\"source\":\"$TMP/updist\"}")
+upver=$(json "str((d.get('panel') or {}).get('latest'))+'|'+str(((d.get('plugins') or {}).get('nodes') or {}).get('current'))" < "$TMP/body")
+if [[ "$code" == "200" && "$upver" == "$(cat "$SRC/VERSION")|$(sed -n 's/.*\"version\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p' "$SRC/plugins/nodes/plugin.json" | head -1)" ]]; then
+    echo "ok   upgrade 检查更新（离线目录，不写盘）"
+else
+    echo "FAIL upgrade 检查更新（$code / $upver）$(head -c 200 "$TMP/body")"; fail=1
+fi
 
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"

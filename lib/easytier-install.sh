@@ -151,7 +151,7 @@ install_easytier() {
     local ET_HOME="$PREFIX/easytier"
     local ET_PASS ET_HASH
 
-    log "安装 EasyTier 中继：端口 $ET_PORT/TCP+UDP，etmgr $ETMGR_PORT"
+    log "安装 EasyTier 中继：端口 $ET_PORT/TCP+UDP（管理入口在 ams 面板 EasyTier 页，不再单独开端口）"
     install -d -m 0755 "$ET_HOME" "$ET_HOME/bin" "$ET_HOME/data" "$ET_HOME/logs"
     install -m 0755 "$SRC/extras/easytier/etctl"       "$ET_HOME/etctl"
     install -m 0755 "$SRC/extras/easytier/run-core.sh" "$ET_HOME/run-core.sh"
@@ -168,13 +168,14 @@ install_easytier() {
     cat >"$ET_ENV" <<EOF
 ET_HOME=$ET_HOME
 ET_PORT=$ET_PORT
-ETMGR_PORT=$ETMGR_PORT
 ET_RPC_PORT=$ET_RPC_PORT
 ETMGR_USER=admin
 ETMGR_PASS_SHA256=$ET_HASH
 AMS_PANEL_PORT=$PANEL_PORT
 EOF
     chmod 600 "$ET_ENV"
+    # 1.11.0 起 etmgr 不再单独监听端口，清掉老版本写下的 ETMGR_PORT
+    sed -i '/^ETMGR_PORT=/d' "$ET_ENV"
     et_write_conf "$ET_HOME" "$ET_HASH"
 
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then

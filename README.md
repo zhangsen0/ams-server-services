@@ -398,13 +398,31 @@ docs/                       protocols / panel / memory / easytier / plugins / so
 
 ## 十二、升级与卸载
 
-```bash
-# 更新程序（不动节点配置、不改端口、沿用凭据）
-git pull && sudo bash install.sh --yes
+面板「升级」页签可直接升级面板与插件，源与内核源共用（官方上游 / 自定义源 / 离线目录）：
 
-# 只更新面板
-sudo install -m644 panel/panel.py /opt/ams/panel/panel.py
-sudo systemctl restart ams-panel
+```bash
+ams upgrade --check                 # 只看有没有新版本
+ams upgrade                         # 升级面板 + 插件（面板自动重启）
+ams upgrade --panel                 # 只升级面板
+ams upgrade --plugins               # 只升级插件（不动面板）
+ams upgrade --plugins --only nodes  # 只升级某个插件
+ams upgrade --source offline        # 指定源：upstream|custom|offline|URL|目录
+```
+
+升级只替换程序文件（`bin/ lib/ panel/ plugins/ systemd/ extras/ vendor/ VERSION`），
+`/etc/ams` 下的配置、面板密码与插件 env 一律不动；被替换的插件目录会备份到 `/var/backups/ams/upgrade-<时间>/`。
+
+自定义源/离线目录里放 `ams.tar.gz`（可选同名 `.sha256`），目录结构就是仓库根：
+
+```bash
+tar czf ams.tar.gz -C ams-server-services .
+sha256sum ams.tar.gz | awk '{print $1}' > ams.tar.gz.sha256
+```
+
+也可以按老办法从源码重装（不动节点配置、不改端口、沿用凭据）：
+
+```bash
+git pull && sudo bash install.sh --yes
 ```
 
 ```bash
