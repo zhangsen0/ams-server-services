@@ -923,7 +923,7 @@ cmd_nodes() {
 }
 
 cmd_sub() {
-    local token host scheme pub base
+    local token host scheme pub base pport
     token="$(awk -F= '$1=="SUB_TOKEN"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
     [[ -n "$token" ]] || die "未配置订阅 Token"
     # 订阅对外地址：AMS_SUB_BASE（面板「订阅对外地址」写入，含 scheme）优先
@@ -931,9 +931,19 @@ cmd_sub() {
     base="${base%/}"
     if [[ -z "$base" ]]; then
         pub="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+        pport="$(awk -F= '$1=="PANEL_PORT"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
         host="${pub:-${AMS_PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}}"
-        if [[ "$host" == *:* && "$host" != \[* ]]; then
+        if [[ "$host" =~ ^\[[0-9A-Fa-f:]+\](:[0-9]+)?$ ]]; then
+            # 已是 [v6] 或 [v6]:port
+            [[ "$host" =~ \]:[0-9]+$ || -z "$pport" ]] || host="$host:$pport"
+        elif [[ "$host" =~ ^[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:]*$ ]]; then
+            # 裸 IPv6：加方括号再补端口
             host="[$host]"
+            [[ -z "$pport" ]] || host="$host:$pport"
+        elif [[ "$host" =~ ^[^:]+:[0-9]+$ ]]; then
+            : # 域名/IPv4 + 端口，原样
+        elif [[ -n "$pport" ]]; then
+            host="$host:$pport"
         fi
         scheme="http"
         base="$scheme://$host"
