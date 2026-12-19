@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MoonTVPlus</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .grow{flex:1}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+  h3{font-size:14px;margin:18px 0 8px}
+  #logs{background:#0d1117;color:#c9d1d9;padding:12px;border-radius:8px;max-height:420px;overflow:auto;white-space:pre-wrap}
+  .kv{display:grid;grid-template-columns:130px 1fr;gap:4px 12px;font-size:13px}
+  .kv b{color:var(--muted);font-weight:500}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>MoonTVPlus 影视站</strong>
+    <span id="pill" class="pill">…</span>
+    <span class="grow"></span>
+    <button class="btn primary" id="btnDeploy">部署 / 重建</button>
+    <button class="btn" id="btnRestart">重启</button>
+    <button class="btn" id="btnStop">停止</button>
+    <button class="btn" id="btnUpgrade">升级镜像</button>
+  </div>
+
+  <div class="card" id="summary"><div class="empty">加载中…</div></div>
+
+  <h3>运行容器</h3>
+  <div id="containers"></div>
+
+  <h3>配置</h3>
+  <div class="card">
+    <div id="cfgForm"></div>
+    <div class="bar" style="margin:12px 0 0">
+      <span class="small muted" id="cfgHint">密码留空 = 不修改；保存会按新配置重建容器，播放记录保留在数据目录</span>
+      <span class="grow"></span>
+      <button class="btn primary" id="btnSave">保存并重建</button>
+    </div>
+  </div>
+
+  <h3>日志</h3>
+  <div class="bar">
+    <select id="logRole" style="width:auto">
+      <option value="core">core（站点）</option>
+      <option value="backend">backend（存储）</option>
+    </select>
+    <button class="btn" id="btnLogs">刷新</button>
+    <span class="grow"></span>
+    <button class="btn danger" id="btnUninstall">卸载站点</button>
+  </div>
+  <pre id="logs" class="mono">点「刷新」拉日志</pre>
+</div>
+
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+var CFG_FIELDS = [
+  {k: "port", label: "对外端口", type: "number"},
+  {k: "storage", label: "存储后端", type: "select", options: [
+    {value: "kvrocks", label: "Kvrocks（推荐）"}, {value: "redis", label: "Redis 7"},
+    {value: "upstash", label: "Upstash（外部）"}]},
+  {k: "user", label: "站长账号"},
+  {k: "password", label: "站长密码（留空不修改）", type: "password"},
+  {k: "site_name", label: "站点名"},
+  {k: "site_base", label: "站点 URL（SITE_BASE）"},
+  {k: "announce", label: "站点公告"},
+  {k: "data_dir", label: "数据目录"},
+  {k: "image", label: "核心镜像"},
+  {k: "backend_image", label: "存储镜像"},
+  {k: "cron_pass", label: "CRON_PASSWORD（留空不修改）", type: "password"},
+  {k: "upstash_url", label: "Upstash URL"},
+  {k: "upstash_token", label: "Upstash Token（留空不修改）", type: "password"}
+];
+var filled = false;
+
+function pillOf(st) {
+  var p = document.getElementById("pill");
+  if (!st.installed) { p.className = "pill bad"; p.textContent = "未安装"; return; }
+  if (st.deployed) { p.className = "pill ok"; p.textContent = "运行中"; return; }
+  if (st.core && st.core.running) { p.className = "pill"; p.textContent = "部分运行"; return; }
+  p.className = "pill bad"; p.textContent = "未部署";
+}
+
+function summaryOf(st) {
+  var box = document.getElementById("summary");
+  var rows = [
+    ["访问地址", "<span class='mono'>" + Ams.esc(st.url || "") + "</span>"],
+    ["站点名 / 账号", Ams.esc(st.site_name || "") + " / " + Ams.esc((st.config || {}).user || "")],
+    ["存储后端", Ams.esc(st.storage || "")],
+    ["数据目录", "<span class='mono'>" + Ams.esc((st.config || {}).data_dir || "") + "</span>"]
+  ];
+  if (st.http) {
+    rows.push(["HTTP 探活", st.http.ok
+      ? Ams.pill(st.http.code + " · " + st.http.ms + "ms", true)
+      : Ams.pill((st.http.error || "失败").slice(0, 60), false)]);
+  } else {
+    rows.push(["HTTP 探活", "<span class='muted'>容器没在跑，跳过</span>"]);
+  }
+  rows.push(["镜像", "<span class='mono'>" + Ams.esc((st.config || {}).image || "") + "</span>"]);
+  box.innerHTML = "<div class='kv'>" + rows.map(function (r) {
+    return "<b>" + Ams.esc(r[0]) + "</b><div>" + r[1] + "</div>";
+  }).join("") + "</div>";
+}
+
+function containersOf(st) {
+  var rows = [];
+  [["core（站点）", st.core], ["backend（存储）", st.backend]].forEach(function (it) {
+    var c = it[1] || {};
+    rows.push({
+      role: it[0], name: c.name || "-", image: c.image || "-",
+      state: c.exists === false ? (c.state || "absent") : (c.state || ""),
+      running: !!c.running,
+      oom: !!c.oom
+    });
+  });
+  document.getElementById("containers").innerHTML = Ams.table({
+    cols: [
+      {k: "role", label: "角色"},
+      {k: "name", label: "容器名", fmt: function (v) { return "<span class='mono'>" + Ams.esc(v) + "</span>"; }},
+      {k: "image", label: "镜像", fmt: function (v) { return "<span class='mono'>" + Ams.esc(v) + "</span>"; }},
+      {k: "state", label: "状态", fmt: function (v, row) {
+        if (row.running) return Ams.pill("running", true);
+        if (v === "external") return Ams.pill("外部服务", "");
+        if (v === "absent") return Ams.pill("未创建", "");
+        return Ams.pill(v + (row.oom ? " · OOM" : ""), false);
+      }}
+    ],
+    rows: rows,
+    empty: "还没有容器"
+  });
+}
+
+function load() {
+  return Ams.api("status").then(function (st) {
+    pillOf(st);
+    summaryOf(st);
+    containersOf(st);
+    if (!filled) {
+      filled = true;
+      document.getElementById("cfgForm").innerHTML = Ams.form(CFG_FIELDS, st.config || {});
+    }
+  }).catch(function (e) {
+    document.getElementById("pill").className = "pill bad";
+    document.getElementById("pill").textContent = "读取失败";
+    Ams.toast(e.message || String(e), 4000);
+  });
+}
+
+function runAction(btn, ep, payload, tip) {
+  Ams.busy(btn, Ams.api(ep, payload || {}).then(function (d) {
+    var steps = (d && d.steps) || [];
+    Ams.toast((tip || "完成") + (steps.length ? "：" + steps.join("；") : ""), 6000);
+    filled = false;
+    return load();
+  })).catch(function (e) {
+    Ams.toast(e.message || String(e), 6000);
+  });
+}
+
+document.getElementById("btnDeploy").onclick = function () {
+  var b = this;
+  Ams.confirm({text: "部署会重建 moontv-core 与存储容器（数据目录保留）。首次拉镜像几百 MB，耐心等。",
+               ok: "部署"}).then(function () {
+    runAction(b, "deploy", {}, "部署完成");
+  });
+};
+document.getElementById("btnUpgrade").onclick = function () {
+  var b = this;
+  Ams.confirm({text: "拉取镜像最新标签并重建容器，播放记录保留。", ok: "升级"}).then(function () {
+    runAction(b, "upgrade", {}, "升级完成");
+  });
+};
+document.getElementById("btnRestart").onclick = function () {
+  runAction(this, "svc", {action: "restart"}, "已重启");
+};
+document.getElementById("btnStop").onclick = function () {
+  var b = this;
+  Ams.confirm({text: "停止 moontv-core 与存储容器？站点会立刻不可访问。", ok: "停止", danger: true})
+    .then(function () { runAction(b, "svc", {action: "stop"}, "已停止"); });
+};
+document.getElementById("btnSave").onclick = function () {
+  var data = Ams.formData(document.getElementById("cfgForm"));
+  runAction(this, "save_config", data, "配置已保存");
+};
+document.getElementById("btnLogs").onclick = function () {
+  var role = document.getElementById("logRole").value;
+  var pre = document.getElementById("logs");
+  Ams.busy(this, Ams.api("logs", {role: role, tail: 300}).then(function (d) {
+    pre.textContent = d.text || "（没有输出）";
+    pre.scrollTop = pre.scrollHeight;
+  })).catch(function (e) {
+    pre.textContent = e.message || String(e);
+  });
+};
+document.getElementById("btnUninstall").onclick = function () {
+  Ams.confirm({
+    title: "卸载 MoonTVPlus",
+    text: "会删除 moontv-core 与存储容器、moontv-net 网络；数据目录默认保留（里面是播放记录/收藏）。",
+    needWord: "moontvplus", danger: true, ok: "卸载"
+  }).then(function () {
+    Ams.api("uninstall", {confirm: "moontvplus", keep_data: true}).then(function (d) {
+      Ams.toast("已卸载" + ((d && d.data_dir) ? "，数据保留在 " + d.data_dir : ""), 6000);
+      filled = false;
+      return load();
+    }).catch(function (e) { Ams.toast(e.message || String(e), 6000); });
+  });
+};
+
+load();
+Ams.poll(load, 15000);
+</script>
+</body>
+</html>

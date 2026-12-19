@@ -29,10 +29,16 @@
 `cloudbackup`（rclone 远端与备份任务）；`file` 增加**回收站**（删除默认可恢复）；
 面板增加**二步验证**（TOTP，RFC 6238，防重放 + 10 个恢复码）。
 
+**1.18.0 起加一个业务型插件**：`moontvplus`——MoonTVPlus 影视聚合站（`ghcr.io/mtvpls/moontvplus`），
+独占网络 `moontv-net` + `moontv-core` + 存储后端三选一（Kvrocks / Redis / 外部 Upstash），
+部署 / 启停 / 改配置重建 / 升级镜像 / 双容器日志 / 卸载（保留数据目录）**全在一个页面里**。
+同时把 `docker` 插件的 Engine API 客户端抽成公共库 `plugins/_shared/docker_client.py`，
+`docker` 插件后端 1004 → 817 行，新增插件不再复写一套 socket/HTTP/多路复用逻辑。
+
 **内存策略**：不再用 `need_mem` 硬拦安装，「装不下」改成安装确认框里的显式代价提示
 （装什么包 / 占多少磁盘 / 建议多少内存），装不装由你决定。详见 [宝塔功能对照](docs/baota-parity.md)。
 
-当前版本 **1.17.0**（以仓库根目录 `VERSION` 为准）。
+当前版本 **1.18.0**（以仓库根目录 `VERSION` 为准）。
 
 ---
 
@@ -159,7 +165,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-内置 36 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
+内置 37 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
 
 | 插件 | 说明 | 常驻 |
 |---|---|---|
@@ -199,6 +205,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 | `notify` | **消息通知**（自带 UI）：SMTP(SSL/STARTTLS)、Telegram、钉钉(加签)、企业微信、Webhook；渠道 600、字段打码、历史 200 条 | 无 |
 | `redis` | **Redis 管理**（自带 UI）：INFO 指标、SCAN 分页、按类型读值、string 写值、slowlog、白名单改配置、改密码、按库清空 | 目标进程 |
 | `cloudbackup` | **云存储备份**（自带 UI）：rclone 9 类后端、远端浏览、copy/sync/move 任务与运行历史；`rclone.conf` 600；只做 copy/sync/move | 无 |
+| `moontvplus` | **MoonTVPlus 影视站**（自带 UI）：`moontv-core` + Kvrocks/Redis/Upstash 存储，部署/启停/改配置重建/升级镜像/双容器日志/卸载；站点建在 `moontv-net`；密码在 env 里打码回显 | 容器 |
 
 清单关键字段：
 
@@ -382,10 +389,14 @@ create 拒绝 privileged 与相对路径、exec 默认关闭、compose 只按 la
 | `tools/test-redis-api.sh` | 53 | INFO 解析/SCAN 分页/按类型读值/string 写值/slowlog/白名单改配置 + `CONFIG REWRITE`/改密码/按库 flush 确认（mock `redis-cli`，密码走 `REDISCLI_AUTH`） |
 | `tools/test-cloudbackup-api.sh` | 53 | 9 类后端必填校验/`rclone.conf` 600/密钥打码/远端浏览/任务跑取与历史/被引用远端拒删/只允许 copy-sync-move（mock `rclone`） |
 | `tools/test-file-api.sh` | 45 | 回收站全流程：移入/元数据/列表/恢复（原目录重建、同名跳过、overwrite 覆盖）/彻底删除需确认词/清空/条数与体积上限自动清理/`P_TRASH=no` 直删 |
+| `tools/test-moontvplus-api.sh` | 107 | 安装校验（端口/后端/密码/路径/账号）/600 落盘/密码打码**不泄漏**/部署顺序（拉镜像→建网络→后端先起→核心）/env 注入（`KVROCKS_URL` 等）/端口映射/日志多路复用/**save_config 不重复拉镜像且打码不覆盖密码**/切 upstash 不建后端/卸载确认词/`run.sh uninstall` 连 env 一起清 |
 
-现状（1.17.0）：`smoke.sh` 全通过（含 TOTP 端到端 17 条）、`test-plugins.sh` 36 个插件全通过、
+现状（1.18.0）：`smoke.sh` 全通过（含 TOTP 端到端 17 条）、`test-plugins.sh` 37 个插件全通过、
 `test-docker-api.sh` 93 项、`test-plugins-api.sh`、`test-plugin-ui.sh` 46 项、`test-sources.sh` 17 项、
-`test-cli.sh` 全通过，以及上表 12 个功能插件后端测试共 **553 条断言全绿**。
+`test-cli.sh` 全通过，以及上表 13 个功能插件后端测试共 **660 条断言全绿**。
+
+**测试全部在本机跑**（`bash tools/test-*.sh`），2026-12-19 实跑 20 个脚本 + `smoke.sh` 全绿；
+跑完把临时目录（`/etc/ams`、`/var/log/ams`、`/tmp/ams-*`）清干净，本机不留测试记录。
 
 ---
 
@@ -485,6 +496,8 @@ tools/test-plugins.sh       插件清单与脚本自检
 tools/test-sources.sh       内核源单元测试
 tools/test-{site,db,php,store,terminal}-api.sh   1.16.0 功能插件测试
 tools/test-{ftp,projects,waf,notify,redis,cloudbackup,file}-api.sh   1.17.0 功能插件测试
+tools/test-moontvplus-api.sh                                        1.18.0 功能插件测试（含 --stateful mock）
+plugins/_shared/docker_client.py    Docker Engine API 公共客户端（docker / moontvplus 共用）
 tools/mock-mysql.py         假 MySQL 客户端（db 插件测试用）
 tools/mock-redis-cli.py     假 redis-cli（redis 插件测试用）
 tools/mock-rclone.py        假 rclone（cloudbackup 插件测试用）

@@ -18,236 +18,58 @@
 import json
 import os
 import re
-import socket
-import ssl
 import sys
 import time
-import http.client
 from urllib.parse import quote
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "_shared"))
+from docker_client import (  # noqa: E402 —— 必须先把 _shared 塞进 sys.path
+    DEFAULT_HOST, PULL_MAX, READ_MAX, SECRET_HINT, Dockerd, Err,  # noqa: F401
+    api_error as _api_error, demux, human_bytes, mask_value, q as _q, split_env,
+)
 
 CONF_DIR = os.environ.get("AMS_CONF_DIR", "/etc/ams")
 ENV_FILE = os.path.join(CONF_DIR, "plugins", "docker.env")
 
-DEFAULT_HOST = "unix:///var/run/docker.sock"
-READ_MAX = 4 * 1024 * 1024          # 单次响应读取上限（列表/df 可能很大）
 LOG_MAX = 256 * 1024                # 日志正文上限
 EXEC_MAX = 64 * 1024                # exec 输出上限
-PULL_MAX = 4 * 1024 * 1024          # 拉取进度流上限
 
-SECRET_HINT = re.compile(r"(PASS|PASSWD|SECRET|TOKEN|KEY|CREDENTIAL|AUTH|COOKIE|PRIVATE)", re.I)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
 PROTO_OK = ("tcp", "udp", "sctp")
 
-
-class Err(Exception):
-    pass
+_D = Dockerd(ENV_FILE)
 
 
-# ------------------------------------------------------------------ 配置
 def env_get(key, default=""):
-    try:
-        with open(ENV_FILE, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                if k.strip() != key:
-                    continue
-                v = v.strip()
-                if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
-                    v = v[1:-1]
-                return v
-    except OSError:
-        pass
-    return default
+    return _D.env_get(key, default)
 
 
 def daemon():
-    """解析 P_HOST：unix:///path 或 tcp://host:port（可带 https）。"""
-    host = (env_get("P_HOST", DEFAULT_HOST) or DEFAULT_HOST).strip()
-    if host.startswith("unix://"):
-        path = host[len("unix://"):]
-        if not path.startswith("/"):
-            raise Err("unix socket 路径不合法：%s" % host)
-        return {"kind": "unix", "path": path, "endpoint": host, "remote": False}
-    if host.startswith(("tcp://", "http://", "https://")):
-        secure = host.startswith("https://")
-        rest = host.split("://", 1)[1].rstrip("/")
-        if "/" in rest:
-            rest = rest.split("/", 1)[0]
-        if ":" in rest:
-            hostname, _, port = rest.rpartition(":")
-        else:
-            hostname, port = rest, ("2376" if secure else "2375")
-        if not hostname:
-            raise Err("tcp 地址缺少主机名：%s" % host)
-        try:
-            port_n = int(port)
-        except ValueError:
-            raise Err("tcp 端口不合法：%s" % host) from None
-        return {"kind": "https" if secure else "tcp", "host": hostname, "port": port_n,
-                "endpoint": "%s://%s:%d" % ("https" if secure else "tcp", hostname, port_n),
-                "remote": hostname not in ("127.0.0.1", "localhost", "::1")}
-    raise Err("P_HOST 只支持 unix:// 或 tcp://，当前：%s" % host)
+    return _D.daemon()
 
 
 def timeout_of(default=15):
-    """端点自然超时 = default；env 里的 P_TIMEOUT 只能把它加长（3..180 秒）。
-
-    单容器/列表这类快操作给 15s，df 这种要遍历全部层的给 110s ——
-    一个全局值把 df 压到 15s 只会得到假超时（fuse-overlayfs 上尤其明显）。
-    """
-    try:
-        val = int(env_get("P_TIMEOUT", "") or 0)
-    except ValueError:
-        val = 0
-    return max(3, min(180, max(int(default), val)))
+    return _D.timeout_of(default)
 
 
 def allow_exec():
     return env_get("P_ALLOW_EXEC", "0") == "1"
 
 
-# ------------------------------------------------------------------ HTTP
-class _UnixConnection(http.client.HTTPConnection):
-    def __init__(self, path, timeout=15):
-        http.client.HTTPConnection.__init__(self, "localhost", timeout=timeout)
-        self._unix_path = path
-
-    def connect(self):
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._unix_path)
-        self.sock = sock
-
-
 def _connect(d, timeout):
-    if d["kind"] == "unix":
-        return _UnixConnection(d["path"], timeout=timeout)
-    if d["kind"] == "https":
-        ctx = ssl.create_default_context()
-        cert_path = env_get("P_CERT_PATH", "")
-        if cert_path:
-            ca = os.path.join(cert_path, "ca.pem")
-            crt = os.path.join(cert_path, "cert.pem")
-            key = os.path.join(cert_path, "key.pem")
-            if os.path.isfile(ca):
-                ctx.load_verify_locations(ca)
-            if os.path.isfile(crt) and os.path.isfile(key):
-                ctx.load_cert_chain(crt, key)
-        return http.client.HTTPSConnection(d["host"], d["port"], timeout=timeout, context=ctx)
-    return http.client.HTTPConnection(d["host"], d["port"], timeout=timeout)
+    return _D._connect(d, timeout)
 
 
-def call(method, path, body=None, timeout=None, raw_limit=READ_MAX, ok_codes=(200, 201, 204, 304)):
-    """发一个 Engine API 请求，返回 (status, bytes)。"""
-    d = daemon()
-    tmo = timeout or timeout_of()
-    payload = None
-    headers = {"Host": "docker", "Accept": "application/json",
-               "Content-Type": "application/json", "User-Agent": "ams-docker/1.0"}
-    if body is not None:
-        payload = json.dumps(body).encode("utf-8")
-    conn = _connect(d, tmo)
-    try:
-        conn.request(method, path, body=payload, headers=headers)
-        resp = conn.getresponse()
-        data = resp.read(raw_limit) if method != "HEAD" else b""
-    except (socket.timeout, TimeoutError):
-        raise Err("守护进程响应超时（%ss）：%s" % (tmo, d["endpoint"])) from None
-    except FileNotFoundError:
-        raise Err("socket 不存在：%s（dockerd 没跑？）" % d.get("path", "")) from None
-    except (ConnectionError, OSError) as exc:
-        raise Err("连不上守护进程 %s：%s" % (d["endpoint"], exc)) from None
-    except http.client.HTTPException as exc:
-        raise Err("守护进程返回异常：%s" % exc) from None
-    finally:
-        try:
-            conn.close()
-        except Exception:  # noqa: BLE001
-            pass
-    if resp.status not in ok_codes:
-        raise Err("Docker API %s %s → %d：%s" % (method, path, resp.status, _api_error(data)))
-    return resp.status, data
-
-
-def _api_error(data):
-    text = (data or b"").decode("utf-8", "replace").strip()
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            return str(obj.get("message") or text)[:300]
-    except ValueError:
-        pass
-    return text[:300] or "无返回内容"
+def call(method, path, body=None, timeout=None, raw_limit=READ_MAX,
+         ok_codes=(200, 201, 204, 304)):
+    return _D.call(method, path, body, timeout=timeout, raw_limit=raw_limit,
+                   ok_codes=ok_codes)
 
 
 def call_json(method, path, body=None, timeout=None, ok_codes=(200, 201, 204, 304)):
-    _, data = call(method, path, body, timeout=timeout, ok_codes=ok_codes)
-    if not data:
-        return {}
-    try:
-        return json.loads(data.decode("utf-8", "replace"))
-    except ValueError:
-        raise Err("守护进程返回的不是 JSON：%s" % data[:200]) from None
-
-
-# ------------------------------------------------------------------ 工具
-def demux(blob):
-    """拆 Docker 的 multiplexed stream：8 字节头（stream,0,0,0,len）+ payload。"""
-    out = []
-    i = 0
-    size = len(blob)
-    while i + 8 <= size:
-        stream = blob[i]
-        length = int.from_bytes(blob[i + 4:i + 8], "big")
-        if length < 0 or i + 8 + length > size:
-            break
-        out.append((stream, blob[i + 8:i + 8 + length]))
-        i += 8 + length
-    if not out:                      # TTY 容器是纯文本，没有帧头
-        return blob.decode("utf-8", "replace"), ""
-    stdout = b"".join(p for s, p in out if s == 1).decode("utf-8", "replace")
-    stderr = b"".join(p for s, p in out if s == 2).decode("utf-8", "replace")
-    return stdout, stderr
-
-
-def mask_value(key, value, reveal):
-    if reveal or not isinstance(value, str):
-        return value
-    if SECRET_HINT.search(key or ""):
-        return "" if not value else "***"
-    # 形如 MYSQL_ROOT_PASSWORD=hunter2 的整串（"A=B" 形式的环境变量值）
-    if "=" in value:
-        head, _, rest = value.partition("=")
-        if SECRET_HINT.search(head) and rest:
-            return head + "=***"
-    return value
-
-
-def split_env(pairs, reveal):
-    out = []
-    for item in pairs or []:
-        if not isinstance(item, str):
-            continue
-        key, _, val = item.partition("=")
-        item = "%s=%s" % (key, mask_value(key, val, reveal))
-        out.append(item)
-    return out
-
-
-def human_bytes(num):
-    try:
-        num = float(num)
-    except (TypeError, ValueError):
-        return "0 B"
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if num < 1024 or unit == "TB":
-            return ("%.0f %s" % (num, unit)) if unit == "B" else ("%.1f %s" % (num, unit))
-        num /= 1024.0
-    return "%.1f TB" % num
+    return _D.call_json(method, path, body, timeout=timeout, ok_codes=ok_codes)
 
 
 def health_of(status_text, state):
@@ -768,8 +590,7 @@ def ep_pull(payload):
     return {"ok": True, "image": image, "status": status or "完成", "layers": len(layers)}
 
 
-def _q(text):
-    return quote(str(text), safe="")
+
 
 
 def ep_rmi(payload):

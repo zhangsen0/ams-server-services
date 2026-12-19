@@ -1,0 +1,381 @@
+{
+  "id": "moontvplus",
+  "name": "MoonTVPlus 影视站",
+  "version": "1.0.0",
+  "category": "web",
+  "description": "MoonTVPlus 影视聚合播放器一键部署（Docker）：Next.js 站点 + Kvrocks/Redis/Upstash 存储后端，含部署/启停/改配置/升级/日志/卸载全流程",
+  "capabilities": [
+    "部署：拉取 ghcr.io/mtvpls/moontvplus 镜像，建独占网络 moontv-net，起 moontv-core + 存储后端（Kvrocks 默认 / Redis / 外部 Upstash）",
+    "配置：站长账号密码、站点名、站点 URL(SITE_BASE)、公告、对外端口、数据目录、镜像标签",
+    "运维：启停/重启、状态聚合（容器状态 + 端口 + HTTP 探活）、双容器日志查看",
+    "升级：拉最新镜像后重建容器，播放记录/收藏保留在数据目录",
+    "卸载：删容器与网络，数据目录可选保留（默认保留）",
+    {
+      "label": "代价提示",
+      "hint": "磁盘 ≈600MB 起（core 镜像约 400MB + Kvrocks 约 200MB，首次拉取慢）；内存建议 ≥300MB（Next.js SSR 常驻 150–250MB + Kvrocks 60MB），128M 小机装不下"
+    },
+    {
+      "label": "安全提示",
+      "hint": "站长密码会以明文写进容器 env（docker inspect 可见）；3000 端口只建议走反代 + HTTPS 对外，别直接裸露到公网"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/moontvplus.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "moontvplus",
+        "label": "MoonTVPlus",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "hint": "装好只写配置：点「部署站点」才会拉镜像起容器（首次拉取几百 MB）。端口要没被占用，密码至少 6 位。",
+    "form": [
+      {
+        "key": "port",
+        "type": "number",
+        "label": "对外端口",
+        "default": 3000,
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "storage",
+        "type": "select",
+        "label": "存储后端",
+        "default": "kvrocks",
+        "options": [
+          {
+            "value": "kvrocks",
+            "label": "Kvrocks（推荐，磁盘小）"
+          },
+          {
+            "value": "redis",
+            "label": "Redis 7（内存型，重启靠 AOF）"
+          },
+          {
+            "value": "upstash",
+            "label": "Upstash（外部，不建容器）"
+          }
+        ]
+      },
+      {
+        "key": "user",
+        "type": "text",
+        "label": "站长账号",
+        "default": "admin",
+        "required": true
+      },
+      {
+        "key": "password",
+        "type": "password",
+        "label": "站长密码",
+        "required": true
+      },
+      {
+        "key": "site_name",
+        "type": "text",
+        "label": "站点名",
+        "default": "MoonTV"
+      },
+      {
+        "key": "site_base",
+        "type": "text",
+        "label": "站点 URL（SITE_BASE，可留空）",
+        "default": ""
+      },
+      {
+        "key": "announce",
+        "type": "text",
+        "label": "站点公告（可留空）",
+        "default": ""
+      },
+      {
+        "key": "data_dir",
+        "type": "text",
+        "label": "数据目录",
+        "default": "/opt/ams/moontv-data",
+        "pattern": "^/"
+      },
+      {
+        "key": "image",
+        "type": "text",
+        "label": "核心镜像",
+        "default": "ghcr.io/mtvpls/moontvplus:latest"
+      },
+      {
+        "key": "backend_image",
+        "type": "text",
+        "label": "存储镜像（留空用内置默认）",
+        "default": ""
+      },
+      {
+        "key": "cron_pass",
+        "type": "password",
+        "label": "定时任务密码 CRON_PASSWORD（留空随机生成）"
+      },
+      {
+        "key": "upstash_url",
+        "type": "text",
+        "label": "Upstash URL（仅 storage=upstash）",
+        "default": ""
+      },
+      {
+        "key": "upstash_token",
+        "type": "password",
+        "label": "Upstash Token（仅 storage=upstash）"
+      }
+    ],
+    "cmd": [
+      [
+        "{{prefix}}/plugins/moontvplus/run.sh",
+        "install",
+        "P_PORT={{port}}",
+        "P_STORAGE={{storage}}",
+        "P_USER={{user}}",
+        "P_PASSWORD={{password}}",
+        "P_SITE_NAME={{site_name}}",
+        "P_SITE_BASE={{site_base}}",
+        "P_ANNOUNCE={{announce}}",
+        "P_DATA_DIR={{data_dir}}",
+        "P_IMAGE={{image}}",
+        "P_BACKEND_IMAGE={{backend_image}}",
+        "P_CRON_PASS={{cron_pass}}",
+        "P_UPSTASH_URL={{upstash_url}}",
+        "P_UPSTASH_TOKEN={{upstash_token}}"
+      ]
+    ]
+  },
+  "settings": {
+    "file": "{{confdir}}/plugins/moontvplus.env",
+    "hint": "改完保存会重建容器；密码留空表示不修改。播放记录在数据目录里，重建不会丢。",
+    "form": [
+      {
+        "key": "port",
+        "type": "number",
+        "label": "对外端口",
+        "default": 3000,
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "storage",
+        "type": "select",
+        "label": "存储后端",
+        "default": "kvrocks",
+        "options": [
+          {
+            "value": "kvrocks",
+            "label": "Kvrocks"
+          },
+          {
+            "value": "redis",
+            "label": "Redis 7"
+          },
+          {
+            "value": "upstash",
+            "label": "Upstash（外部）"
+          }
+        ]
+      },
+      {
+        "key": "user",
+        "type": "text",
+        "label": "站长账号",
+        "default": "admin"
+      },
+      {
+        "key": "password",
+        "type": "password",
+        "label": "站长密码（留空不修改）"
+      },
+      {
+        "key": "site_name",
+        "type": "text",
+        "label": "站点名",
+        "default": "MoonTV"
+      },
+      {
+        "key": "site_base",
+        "type": "text",
+        "label": "站点 URL（SITE_BASE）",
+        "default": ""
+      },
+      {
+        "key": "announce",
+        "type": "text",
+        "label": "站点公告",
+        "default": ""
+      },
+      {
+        "key": "data_dir",
+        "type": "text",
+        "label": "数据目录",
+        "default": "/opt/ams/moontv-data",
+        "pattern": "^/"
+      },
+      {
+        "key": "image",
+        "type": "text",
+        "label": "核心镜像",
+        "default": "ghcr.io/mtvpls/moontvplus:latest"
+      },
+      {
+        "key": "backend_image",
+        "type": "text",
+        "label": "存储镜像",
+        "default": ""
+      },
+      {
+        "key": "cron_pass",
+        "type": "password",
+        "label": "定时任务密码（留空不修改）"
+      },
+      {
+        "key": "upstash_url",
+        "type": "text",
+        "label": "Upstash URL",
+        "default": ""
+      },
+      {
+        "key": "upstash_token",
+        "type": "password",
+        "label": "Upstash Token（留空不修改）"
+      }
+    ],
+    "reload": [
+      [
+        "{{prefix}}/plugins/moontvplus/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "actions": {
+    "start": [
+      [
+        "{{prefix}}/plugins/moontvplus/run.sh",
+        "start"
+      ]
+    ],
+    "stop": [
+      [
+        "{{prefix}}/plugins/moontvplus/run.sh",
+        "stop"
+      ]
+    ],
+    "restart": [
+      [
+        "{{prefix}}/plugins/moontvplus/run.sh",
+        "restart"
+      ]
+    ],
+    "uninstall": {
+      "cmd": [
+        [
+          "{{prefix}}/plugins/moontvplus/run.sh",
+          "uninstall"
+        ]
+      ],
+      "confirm": "moontvplus",
+      "label": "卸载 MoonTVPlus"
+    }
+  },
+  "logs": [
+    {
+      "label": "部署日志",
+      "path": "{{logdir}}/moontvplus.log"
+    }
+  ],
+  "services": [],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "status"
+      ],
+      "timeout": 30,
+      "desc": "站点与容器状态"
+    },
+    "deploy": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "deploy"
+      ],
+      "timeout": 900,
+      "desc": "拉镜像并部署（幂等重建）"
+    },
+    "svc": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "svc"
+      ],
+      "timeout": 120,
+      "desc": "启动/停止/重启容器"
+    },
+    "logs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "logs"
+      ],
+      "timeout": 40,
+      "desc": "容器日志"
+    },
+    "config": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "config"
+      ],
+      "timeout": 30,
+      "desc": "读取配置（密码打码）"
+    },
+    "save_config": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "save_config"
+      ],
+      "timeout": 120,
+      "desc": "保存配置并重建容器"
+    },
+    "upgrade": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "upgrade"
+      ],
+      "timeout": 900,
+      "desc": "拉最新镜像并重建（保留数据）"
+    },
+    "probe_http": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "probe_http"
+      ],
+      "timeout": 30,
+      "desc": "HTTP 探活"
+    },
+    "uninstall": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/moontvplus/api.py",
+        "uninstall"
+      ],
+      "timeout": 180,
+      "desc": "删容器与网络（确认词 moontvplus）"
+    }
+  }
+}

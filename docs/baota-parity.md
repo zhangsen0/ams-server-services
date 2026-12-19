@@ -1,4 +1,4 @@
-# 宝塔功能对照（AMS 1.17.0）
+# 宝塔功能对照（AMS 1.18.0）
 
 目标：**用宝塔的操作习惯覆盖它的全部主要功能，包括重组件**。
 1.16.0 起，「小内存装不下」不再是拒做的理由；1.17.0 把最后几个 ⛔ 也做掉了：
@@ -44,8 +44,9 @@ FTP、二步验证、云存储备份、Redis、WAF、项目托管、消息通知
 | **网站项目托管** | ✅ | `projects` | Node / Python / Java / Go / 静态 / shell 六类；apt 装运行时、端口与启动命令托管、systemd（无 systemd 退化 nohup）、`.env` 落盘前校验 |
 | **消息通知** | ✅ | `notify` | SMTP（SSL/STARTTLS）、Telegram、钉钉（HMAC 加签）、企业微信、通用 Webhook；渠道配置 600、敏感字段打码、发送历史最近 200 条 |
 | **文件回收站** | ✅ | `file` | 删除默认进回收站（同分区 `rename`，不占额外空间），可恢复 / 彻底删除 / 清空；条数与体积超限自动清最旧；`P_TRASH=no` 或 `permanent=true` 才真删 |
+| **Docker 应用一键装** | 🟡 | `moontvplus` | 宝塔用「应用商店 + compose」。AMS 不跑 compose，改用 Engine API 直接编排出同名容器（`moontv-core` + `moontv-kvrocks`/`moontv-redis`）、独占网络 `moontv-net`、`unless-stopped`、数据落 `P_DATA_DIR/<storage>`。目前只有 MoonTVPlus 这一个模型：部署/启停/改配置重建/升级镜像/双容器日志/删除；代价（磁盘 ≈600MB、内存 ≥300MB）写在 capabilities 里 |
 
-36 个插件目录、15 个带独立 UI 的功能插件，面板侧**零改动**（全部由 `plugin.json` 声明驱动）。
+37 个插件目录、16 个带独立 UI 的功能插件，面板侧**零改动**（全部由 `plugin.json` 声明驱动）。
 
 ---
 

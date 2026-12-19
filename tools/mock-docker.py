@@ -15,6 +15,7 @@ import os
 import socketserver
 import sys
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler
 
 
@@ -174,10 +175,57 @@ class Handler(BaseHTTPRequestHandler):
         return parts[1] if len(parts) > 1 else ""
 
     def _find(self, ref):
+        ref = (ref or "").lstrip("/")
+        if self.server.stateful:
+            st = self.server.state["containers"]
+            if ref in st:
+                return st[ref]
+            for c in st.values():
+                if ref in (c["Id"], c["Id"][:12]):
+                    return c
+            return None
         for c in CONTAINERS:
             if ref in (c["Id"], c["Id"][:12], c["Names"][0].lstrip("/")):
                 return c
         return None
+
+    def _note_action(self, act, name):
+        """stateful 模式下把动作顺序写进 req.log，方便断言「后端先起、core 先停」。"""
+        log = self.server.req_log
+        if log:
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write("ACTION %s %s\n" % (act, name))
+
+    def _sf_brief(self, c):
+        return {"Id": c["Id"], "Names": c["Names"], "Image": c["Image"], "State": c["State"],
+                "Status": c.get("Status", ""), "Created": c.get("Created", 0),
+                "Labels": c.get("Labels") or {}, "Ports": []}
+
+    def _sf_inspect(self, c):
+        hc = c.get("HostConfig") or {}
+        mounts = []
+        for bind in hc.get("Binds") or []:
+            parts = bind.split(":")
+            if len(parts) >= 2:
+                mounts.append({"Type": "bind", "Source": parts[0], "Destination": parts[1],
+                               "Mode": "rw", "RW": True})
+        running = c["State"] == "running"
+        return {
+            "Id": c["Id"], "Name": c["Names"][0], "Image": "sha256:" + "9" * 64,
+            "RestartCount": 0,
+            "Config": {"Image": c["Image"], "Env": c.get("Env") or [],
+                       "Labels": c.get("Labels") or {}, "Cmd": c.get("Cmd") or [],
+                       "Entrypoint": [], "WorkingDir": "", "Tty": False},
+            "HostConfig": hc,
+            "Mounts": mounts,
+            "State": {"Status": c["State"], "Running": running,
+                      "StartedAt": "2026-01-01T00:00:00Z" if running else "",
+                      "FinishedAt": "" if running else "2026-01-01T00:00:00Z",
+                      "ExitCode": 0, "OOMKilled": False},
+            "NetworkSettings": {"Networks": {k: {} for k in
+                                             ((c.get("NetworkingConfig") or {}).get("EndpointsConfig") or {})},
+                                "Ports": {}},
+        }
 
     # ----------------------------------------------------------------- GET
     def do_GET(self):
@@ -187,10 +235,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"Version": "24.0.7", "ApiVersion": "1.43", "Os": "linux",
                                     "Arch": "amd64", "KernelVersion": "6.1.0-mock"})
         if path == "/containers/json":
+            if self.server.stateful:
+                return self._send(200, [self._sf_brief(c) for c in
+                                        self.server.state["containers"].values()])
             return self._send(200, CONTAINERS)
         if path == "/images/json":
             return self._send(200, IMAGES)
         if path == "/networks":
+            if self.server.stateful:
+                return self._send(200, [{"Id": "net-" + n, "Name": n, "Driver": "bridge",
+                                         "Scope": "local", "Containers": {}}
+                                        for n in sorted(self.server.state["networks"])])
             return self._send(200, NETWORKS)
         if path == "/volumes":
             return self._send(200, VOLUMES)
@@ -200,6 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             c = self._find(self._cid())
             if not c:
                 return self._send(404, {"message": "No such container: %s" % self._cid()})
+            if self.server.stateful:
+                return self._send(200, self._sf_inspect(c))
             base = {"Id": c["Id"], "Name": c["Names"][0], "Image": "sha256:" + "9" * 64,
                     "RestartCount": 1, "LogPath": "/var/lib/docker/containers/x/x-json.log"}
             state = {"Status": c["State"], "Running": c["State"] == "running",
@@ -236,11 +293,48 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if not body.get("Image"):
                 return self._send(400, {"message": "config 里缺 Image"})
+            name = ""
+            for part in query.split("&"):
+                if part.startswith("name="):
+                    name = urllib.parse.unquote(part[5:])
+            if not name:
+                name = str(body.get("name") or "")
             self.server.last_create = body
+            self.server.last_create_name = name
             if self.server.req_log:      # 把 create 的 body 也留档，供断言检查
                 with open(self.server.req_log, "a", encoding="utf-8") as fh:
-                    fh.write("BODY-CREATE %s\n" % json.dumps(body, sort_keys=True))
+                    fh.write("BODY-CREATE %s %s\n"
+                             % (name, json.dumps(body, sort_keys=True)))
+            if self.server.stateful:
+                st = self.server.state
+                if name in st["containers"]:
+                    return self._send(409, {"message":
+                        'Conflict. The container name "/%s" is already in use' % name})
+                st["seq"] = st.get("seq", 0) + 1
+                cid = "%064x" % st["seq"]
+                st["containers"][name] = {
+                    "Id": cid, "Names": ["/" + name], "Image": body["Image"],
+                    "State": "created", "Status": "Created", "Created": int(time.time()),
+                    "Labels": body.get("Labels") or {}, "Env": body.get("Env") or [],
+                    "HostConfig": body.get("HostConfig") or {},
+                    "NetworkingConfig": body.get("NetworkingConfig") or {},
+                    "Cmd": body.get("Cmd") or [],
+                }
+                return self._send(201, {"Id": cid, "Warnings": []})
             return self._send(201, {"Id": "d" * 64, "Warnings": []})
+        if path == "/networks/create":
+            body = self._body()
+            name = str((body or {}).get("Name") or "")
+            if not name:
+                return self._send(400, {"message": "缺 Name"})
+            self.server.last_network = name
+            if self.server.stateful:
+                st = self.server.state
+                if name in st["networks"]:
+                    return self._send(409, {"message":
+                        "network with name %s already exists" % name})
+                st["networks"].add(name)
+            return self._send(201, {"Id": "net-" + name, "Warning": ""})
         if path == "/images/create":
             self.server.last_pull = query
             if "fromImage=nosuch" in query:
@@ -263,10 +357,35 @@ class Handler(BaseHTTPRequestHandler):
                    "volumes": "VolumesDeleted", "networks": "NetworksDeleted",
                    "build": "CachesDeleted"}[path.split("/")[1]]
             return self._send(200, {key: ["gone1", "gone2"], "SpaceReclaimed": 12345678})
-        if path.startswith("/containers/"):
+        if path.startswith("/containers/") and path.rsplit("/", 1)[-1] in (
+                "start", "stop", "restart"):
             ref = self._cid()
-            if not self._find(ref):
+            c = self._find(ref)
+            if not c:
+                return self._send(404, {"message": "No such container: %s" % ref})
+            act = path.rsplit("/", 1)[-1]
+            if self.server.stateful:
+                if act == "start":
+                    if c["State"] == "running":
+                        return self._send(304, b"")
+                    c["State"] = "running"
+                    c["Status"] = "Up 1 second"
+                elif act == "stop":
+                    c["State"] = "exited"
+                    c["Status"] = "Exited (0) just now"
+                else:
+                    c["State"] = "running"
+                    c["Status"] = "Up 1 second"
+                self._note_action(act, c["Names"][0].lstrip("/"))
+            return self._send(204, b"")
+        if path.startswith("/containers/"):
+            c = self._find(self._cid())
+            if not c:
                 return self._send(404, {"message": "No such container"})
+            if self.server.stateful:
+                name = c["Names"][0].lstrip("/")
+                self.server.state["containers"].pop(name, None)
+                self._note_action("rm", name)
             return self._send(204, b"")
         return self._send(404, {"message": "mock 未实现：POST %s" % self.path})
 
@@ -275,16 +394,27 @@ class Handler(BaseHTTPRequestHandler):
         self._note()
         path = self.path.split("?")[0]
         if path.startswith("/containers/"):
-            if not self._find(self._cid()):
+            c = self._find(self._cid())
+            if not c:
                 return self._send(404, {"message": "No such container"})
+            if self.server.stateful:
+                name = c["Names"][0].lstrip("/")
+                self.server.state["containers"].pop(name, None)
+                self._note_action("rm", name)
             return self._send(204, b"")
         if path.startswith("/images/"):
             if "nosuch" in path:
                 return self._send(404, {"message": "No such image"})
             return self._send(200, [{"Deleted": path.rsplit("/", 1)[-1]}])
         if path.startswith("/networks/"):
-            if self._cid() in ("bridge", "host", "none"):
+            name = self._cid()
+            if name in ("bridge", "host", "none"):
                 return self._send(403, {"message": "内置网络"})
+            if self.server.stateful:
+                if name not in self.server.state["networks"]:
+                    return self._send(404, {"message": "network %s not found" % name})
+                self.server.state["networks"].discard(name)
+                self._note_action("netrm", name)
             return self._send(204, b"")
         if path.startswith("/volumes/"):
             return self._send(204, b"")
@@ -300,12 +430,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--socket", required=True)
     ap.add_argument("--log", default="")
+    ap.add_argument("--stateful", action="store_true",
+                    help="从空环境开始，create/start/stop/rm 真的改内存态（供部署类插件测试）")
     args = ap.parse_args()
     if os.path.exists(args.socket):
         os.unlink(args.socket)
     srv = UnixServer(args.socket, Handler)
     srv.req_log = args.log
+    srv.stateful = bool(args.stateful)
+    srv.state = {"containers": {}, "seq": 0,
+                 "networks": {"bridge", "host", "none"}, "images": set()}
     srv.last_create = None
+    srv.last_create_name = ""
+    srv.last_network = ""
     srv.last_pull = ""
     srv.last_exec = None
     os.chmod(args.socket, 0o600)

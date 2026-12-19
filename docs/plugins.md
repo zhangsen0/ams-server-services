@@ -1,4 +1,4 @@
-# 插件规范（AMS 1.17.0）
+# 插件规范（AMS 1.18.0）
 
 AMS 面板是**服务器管理员**：只管资源概览、系统服务、网络、账号、部署向导。
 其余一切业务能力（节点内核、Argo、WARP、EasyTier……）都是**插件**。
@@ -315,7 +315,7 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 # 面板「插件」页刷新即可看到
 ```
 
-### 8.1 十五个带 UI 的内置功能插件
+### 8.1 十六个带 UI 的内置功能插件
 
 | 插件 | 页签 | 后端 | 说明 |
 |---|---|---|---|
@@ -334,10 +334,13 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 | `notify` | 通知 | `plugins/notify/api.py` | SMTP(SSL/STARTTLS)、Telegram、钉钉(HMAC 加签)、企业微信、Webhook；渠道 600、字段打码、历史 200 条 |
 | `redis` | Redis | `plugins/redis/api.py` | INFO 指标、SCAN 分页、按类型读值 / string 写值、slowlog、5 键白名单改配置、改密码、按库 flush（确认词=库号） |
 | `cloudbackup` | 云备份 | `plugins/cloudbackup/api.py` | rclone 封装：9 类后端、远端浏览、copy/sync/move 任务与运行历史；`rclone.conf` 600；只做 copy/sync/move |
+| `moontvplus` | MoonTVPlus | `plugins/moontvplus/api.py` | 业务型插件（非宿主组件）：`moontv-core` + Kvrocks/Redis/Upstash，独占网络 `moontv-net`；9 个端点（status/config/deploy/upgrade/svc/logs/save_config/probe_http/uninstall）。Docker 访问复用 `plugins/_shared/docker_client.py` 的 `Dockerd` |
 
 共同点：**没有常驻进程**（`terminal` 的 daemon 只在打开终端时存在，关掉即退），
 面板只在请求时起一次 python（RSS ≈ 10–30MB，毫秒级退出）。分片上传/下载把单次请求体压在 1MB 以内。
-新插件的后端一律用 `plugins/_shared/ams_api.py`（`Ams` 类：配置/协议/校验/执行/文件/缓存/展示），
+新插件的后端一律用 `plugins/_shared/ams_api.py`（`Ams` 类：配置/协议/校验/执行/文件/缓存/展示）；
+要动容器的插件再 import `plugins/_shared/docker_client.py`（`Dockerd`：`call/call_json/daemon` + `demux` 多路复用）
+而不是自己拼 HTTP —— 常量 `DEFAULT_HOST/READ_MAX/PULL_MAX/SECRET_HINT` 一起去那里拿；
 前端用 `plugins/_shared/ui/ams.js`（`table/form/modal/confirm/poll`），
 契约见 [插件架构](plugin-arch.md)，可复制实现见 `plugins/_template/`。
 
