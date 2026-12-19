@@ -390,7 +390,9 @@ if [[ -f "$ET_ENV" ]]; then
         EASYTIER=1
         ET_PORT="$(awk -F= '$1=="ET_PORT"{print $2}' "$ET_ENV" | tr -d "\"'" || true)"
         ET_RPC_PORT="$(awk -F= '$1=="ET_RPC_PORT"{print $2}' "$ET_ENV" | tr -d "\"'" || true)"
-        ET_PORT="${ET_PORT:-30168}"; ET_RPC_PORT="${ET_RPC_PORT:-15888}"
+        # 历史残留可能是失败安装留下的非法端口，回退默认值
+        valid_port "$ET_PORT" || ET_PORT=30168
+        valid_port "$ET_RPC_PORT" || ET_RPC_PORT=15888
     fi
 fi
 
@@ -595,11 +597,10 @@ fi
 log "安装到 $PREFIX"
 install -d -m 0755 "$PREFIX" "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/panel" "$PREFIX/systemd" "$PREFIX/vendor/argosbx"
 install -m 0755 "$SRC/bin/ams" "$PREFIX/bin/ams"
-install -m 0644 "$SRC/lib/protocols.tsv" "$PREFIX/lib/protocols.tsv"
-install -m 0644 "$SRC/lib/easytier-install.sh" "$PREFIX/lib/easytier-install.sh"
-install -m 0644 "$SRC/lib/binaries.tsv" "$PREFIX/lib/binaries.tsv"
-install -m 0644 "$SRC/lib/subtunnel.py" "$PREFIX/lib/subtunnel.py"
-install -m 0644 "$SRC/lib/accel.sh" "$PREFIX/lib/accel.sh"
+# lib 下所有脚本/表/模块统一下发，避免新增文件漏装
+for f in "$SRC"/lib/*.sh "$SRC"/lib/*.tsv "$SRC"/lib/*.py; do
+    [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/lib/$(basename "$f")"
+done
 cp -a "$SRC/panel/." "$PREFIX/panel/"   # panel.py + core.py + ui.py + relay.py
 rm -rf "$PREFIX/panel/__pycache__"       # 别把编译缓存带进运行目录
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"

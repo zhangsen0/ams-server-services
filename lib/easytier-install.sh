@@ -177,7 +177,12 @@ EOF
     et_write_conf "$ET_HOME"
 
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-        [[ -f "$SRC/lib/unit-compat.sh" ]] && . "$SRC/lib/unit-compat.sh"
+        if [[ -f "$SRC/lib/unit-compat.sh" ]]; then
+            . "$SRC/lib/unit-compat.sh"
+        else
+            warn "缺少 $SRC/lib/unit-compat.sh，et.service 按当前 systemd 写全量指令"
+            unit_filter() { cat; }
+        fi
         unit_filter <"$SRC/systemd/et.service" | sed "s|/opt/ams|$PREFIX|g" >/etc/systemd/system/et.service
         chmod 0644 /etc/systemd/system/et.service
         systemctl daemon-reload

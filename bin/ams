@@ -1305,7 +1305,8 @@ cmd_remove() { # nodes|argo|warp|et [--yes]
             rm -f /etc/systemd/system/et.service /usr/local/bin/etctl
             has_systemd && systemctl daemon-reload >/dev/null 2>&1 || true
             rm -rf "$ET_HOME/bin" "$ET_HOME/data" "$ET_HOME/logs"
-            rm -f "$ET_ENV_FILE" "$ET_HOME/relay.json"
+            rm -f "$ET_HOME/etctl" "$ET_HOME/run-core.sh" "$ET_HOME/relay.json" "$ET_ENV_FILE"
+            rmdir "$ET_HOME" 2>/dev/null || true
             log "已卸载 EasyTier 中继（面板保留，可随时重装）"
             ;;
         ""|help|-h|--help)
@@ -1328,6 +1329,7 @@ cmd_easytier_install() { # [et_port] [source]
     local et_port="${1:-}" et_source="${2:-}"
     et_port="${et_port:-$(env_file_get "$ET_ENV_FILE" ET_PORT)}"
     et_port="${et_port:-30168}"
+    valid_port "$et_port" || die "中继端口非法：$et_port（1-65535）"
     et_source="${et_source:-$(source_default)}"
     export ET_SOURCE="$et_source"
     if [[ "$et_source" != "upstream" ]]; then
@@ -1336,6 +1338,7 @@ cmd_easytier_install() { # [et_port] [source]
     local et_rpc_port panel_port public_ip
     et_rpc_port="$(env_file_get "$ET_ENV_FILE" ET_RPC_PORT)"
     et_rpc_port="${et_rpc_port:-15888}"
+    valid_port "$et_rpc_port" || die "RPC 端口非法：$et_rpc_port（1-65535）"
     panel_port="$(env_file_get "$PANEL_ENV" PANEL_PORT)"
     panel_port="${panel_port:-18080}"
     public_ip="$(env_file_get "$PANEL_ENV" AMS_PUBLIC_HOST)"
