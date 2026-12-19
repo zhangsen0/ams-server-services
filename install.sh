@@ -601,6 +601,7 @@ install -m 0644 "$SRC/lib/binaries.tsv" "$PREFIX/lib/binaries.tsv"
 install -m 0644 "$SRC/lib/subtunnel.py" "$PREFIX/lib/subtunnel.py"
 install -m 0644 "$SRC/lib/accel.sh" "$PREFIX/lib/accel.sh"
 cp -a "$SRC/panel/." "$PREFIX/panel/"   # panel.py + core.py + ui.py + relay.py
+rm -rf "$PREFIX/panel/__pycache__"       # 别把编译缓存带进运行目录
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"
 install -m 0644 "$SRC/VERSION" "$PREFIX/VERSION"
 install -m 0644 "$SRC/vendor/argosbx/argosbx.sh" "$PREFIX/vendor/argosbx/argosbx.sh"

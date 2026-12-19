@@ -886,6 +886,7 @@ upgrade_apply_panel() { # root
     install -d -m 0755 "$PREFIX/panel"
     # 面板是「薄入口 + 同目录模块」，整目录下发
     cp -a "$root/panel/." "$PREFIX/panel/"
+    rm -rf "$PREFIX/panel/__pycache__"
     for f in "$root"/systemd/*.service; do
         [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/systemd/$(basename "$f")"
     done
