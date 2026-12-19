@@ -123,6 +123,8 @@ host_arch() {
 
 # shellcheck source=lib/accel.sh
 if [[ -f "$PREFIX/lib/accel.sh" ]]; then . "$PREFIX/lib/accel.sh"; fi
+# shellcheck source=lib/unit-compat.sh
+if [[ -f "$PREFIX/lib/unit-compat.sh" ]]; then . "$PREFIX/lib/unit-compat.sh"; fi
 
 load_sources() {
     [[ -f "$SOURCES_ENV" ]] || return 0
@@ -369,7 +371,9 @@ ensure_units() {
         esac
         install -d "/etc/systemd/system/${unit}.service.d"
         tmp="$(mktemp)"
-        cat >"$tmp" <<EOF
+        # 老 systemd（CentOS 7 = 219）不认 MemoryHigh/MemoryMax，写进去只是刷警告
+        {
+            cat <<EOF
 # 由 ams 生成：小内存保护
 [Service]
 Environment=GOMEMLIMIT=${limit}
@@ -378,6 +382,7 @@ MemoryMax=${max}
 Restart=always
 RestartSec=3
 EOF
+        } | { if declare -F unit_filter >/dev/null; then unit_filter; else cat; fi; } >"$tmp"
         if ! cmp -s "$tmp" "/etc/systemd/system/${unit}.service.d/ams-memory.conf"; then
             install -m 0644 "$tmp" "/etc/systemd/system/${unit}.service.d/ams-memory.conf"
             changed=1

@@ -196,7 +196,8 @@ EOF
 
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
         # etmgr 管理页由 ams 面板内置，不再单独起服务/占端口
-        sed "s|/opt/ams|$PREFIX|g" "$SRC/systemd/et.service" >/etc/systemd/system/et.service
+        [[ -f "$SRC/lib/unit-compat.sh" ]] && . "$SRC/lib/unit-compat.sh"
+        unit_filter <"$SRC/systemd/et.service" | sed "s|/opt/ams|$PREFIX|g" >/etc/systemd/system/et.service
         chmod 0644 /etc/systemd/system/et.service
         rm -f /etc/systemd/system/etmgr.service
         systemctl daemon-reload

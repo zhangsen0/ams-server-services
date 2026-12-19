@@ -28,6 +28,8 @@ VERSION="$(cat "$SRC/VERSION" 2>/dev/null || echo dev)"
 . "$SRC/lib/easytier-install.sh"
 # shellcheck source=lib/accel.sh
 . "$SRC/lib/accel.sh"
+# shellcheck source=lib/unit-compat.sh
+. "$SRC/lib/unit-compat.sh"
 # 只支持公开仓库：内核源一律普通 HTTP 下载，不带任何 token
 
 G='\033[32m'; Y='\033[33m'; R='\033[31m'; N='\033[0m'
@@ -745,7 +747,8 @@ EOF
     chmod 600 "$PANEL_ENV"
 
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-        sed "s|/opt/ams|$PREFIX|g" "$SRC/systemd/ams-panel.service" >/etc/systemd/system/ams-panel.service
+        # 按本机 systemd 版本裁剪（CentOS 7 = 219 不认 MemoryHigh/MemoryMax/Protect*）
+        unit_filter <"$SRC/systemd/ams-panel.service" | sed "s|/opt/ams|$PREFIX|g" >/etc/systemd/system/ams-panel.service
         chmod 0644 /etc/systemd/system/ams-panel.service
         systemctl daemon-reload
         systemctl enable ams-panel >/dev/null 2>&1 || true

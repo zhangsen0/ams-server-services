@@ -343,6 +343,8 @@ ams uninstall --purge              # 再删 /opt/ams
 ```
 
 > 1.12.0 起命令按用途分组（`deploy` / `panel` / `et` / `rm`），不带参数直接看状态。
+
+> 1.12.1 起安装时按本机 systemd 版本裁剪单元指令（CentOS 7 / systemd 219 不再刷 `Unknown lvalue`，`lib/unit-compat.sh`）。
 > 旧写法 `apply`、`panel-port`、`easytier-install`、`easytier-remove`、`nodes-remove`、
 > `argo-remove`、`warp-remove` 全部保留为兼容别名（面板与插件内部仍在使用），不会失效。
 
