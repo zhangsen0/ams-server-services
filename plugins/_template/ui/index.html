@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>示例插件</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+</head>
+<body>
+<div class="toolbar">
+  <button class="primary" id="btn-save">保存</button>
+  <span class="grow"></span><span class="small muted" id="hint"></span>
+</div>
+<div class="card" id="list"></div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+Ams.init();
+var rows = [];
+function render() {
+  document.getElementById("list").innerHTML = Ams.table({
+    cols: [
+      {k: "name", label: "名称"},
+      {k: "mode", label: "模式", fmt: function (v) { return Ams.pill(v || "-", v === "fast"); }}
+    ],
+    rows: rows, empty: "还没有数据"
+  });
+}
+function load() {
+  return Ams.api("status").then(function (d) {
+    rows = [d];
+    document.getElementById("hint").textContent = d.installed ? "已安装" : "未安装";
+    render();
+  });
+}
+document.getElementById("btn-save").addEventListener("click", function () {
+  Ams.modal({
+    title: "保存设置",
+    body: Ams.form([{k: "name", label: "名称", required: true},
+                    {k: "mode", label: "模式", type: "select", value: "fast",
+                     options: [{value: "fast", label: "快速"}, {value: "safe", label: "安全"}]}]),
+    buttons: [{text: "取消"}, {text: "保存", cls: "primary", onClick: function (m) {
+      return Ams.api("save", Ams.formData(m)).then(function () { Ams.closeModal(); return load(); });
+    }}]
+  });
+});
+Ams.poll(load, 8000);
+load();
+</script>
+</body>
+</html>

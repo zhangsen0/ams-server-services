@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>软件商店</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.cards .card{padding:10px 12px}
+.cards .n{font-size:17px;font-weight:600}
+.cards .l{font-size:11px;color:var(--muted)}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.tabs button{border:0;background:none;padding:8px 12px;border-bottom:2px solid transparent;border-radius:0}
+.tabs button.on{border-bottom-color:var(--blue);color:var(--blue);font-weight:600}
+.hintbox{border:1px solid #f0c46b;background:rgba(240,196,107,.12);border-radius:10px;padding:10px 12px;font-size:12.5px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.comp{border:1px solid var(--line);border-radius:12px;padding:11px 13px}
+.comp h4{margin:0 0 4px;font-size:14px}
+.comp .d{font-size:12px;color:var(--muted);min-height:32px}
+.comp .m{font-size:11.5px;color:var(--muted);margin:6px 0}
+.comp .a{display:flex;gap:6px;align-items:center;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="top"></div>
+<div class="tabs">
+  <button data-tab="comp" class="on">系统组件</button>
+  <button data-tab="pkg">插件包</button>
+</div>
+<div id="pane">载入中…</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+Ams.init();
+var ST = {}, COMPS = [], PKG = {}, TAB = "comp";
+
+function top() {
+  var h = "<div class='cards'>" +
+    card((ST.components_installed || 0) + "/" + (ST.components_total || 0), "组件已装") +
+    card(ST.plugins_installed || 0, "已安装插件") +
+    card(ST.packages_available || 0, "可用插件包") +
+    card((ST.disk_free_mb || 0) + " MB", "磁盘可用") +
+    card((ST.mem_avail_mb || 0) + " MB", "内存可用") + "</div>" +
+    "<div class='small muted' style='margin-bottom:10px'>插件前缀 " + Ams.esc(ST.prefix || "") +
+    " · 配置目录 " + Ams.esc(ST.conf_dir || "") + "</div>";
+  document.getElementById("top").innerHTML = h;
+}
+function card(n, l) { return "<div class='card'><div class='n'>" + Ams.esc(n) + "</div><div class='l'>" + Ams.esc(l) + "</div></div>"; }
+
+function paneComp() {
+  var h = "<div class='grid'>" + COMPS.map(function (c) {
+    return "<div class='comp'><h4>" + Ams.esc(c.name) + " " +
+      (c.installed ? Ams.pill("已装", true) : Ams.pill("未装", false)) + "</h4>" +
+      "<div class='d'>" + Ams.esc(c.desc || "") + "</div>" +
+      "<div class='m'>磁盘约 " + (c.size_mb || 0) + " MB · 建议内存 " + (c.mem || 0) + " MB" +
+      (c.service ? " · " + Ams.esc(c.service) : "") +
+      (c.version ? "<br><span class='mono'>" + Ams.esc(c.version) + "</span>" : "") + "</div>" +
+      (c.warn ? "<div class='m'>" + Ams.esc(c.warn) + "</div>" : "") +
+      "<div class='a'><button class='mini " + (c.installed ? "" : "primary") + "' data-comp='" +
+      Ams.esc(c.id) + "' data-name='" + Ams.esc(c.name) + "' data-size='" + (c.size_mb || 0) +
+      "' data-mem='" + (c.mem || 0) + "'>" + (c.installed ? "重装/修复" : "安装") + "</button></div></div>";
+  }).join("") + "</div>";
+  document.getElementById("pane").innerHTML = h;
+}
+
+function panePkg() {
+  var cols = [
+    {k: "file", label: "文件", cls: "mono small"},
+    {k: "size_h", label: "大小"},
+    {k: "mtime", label: "时间", cls: "small muted"},
+    {k: "_", label: "操作", fmt: function (_, r) {
+      return "<button class='mini primary' data-pkg='" + Ams.esc(r.path) + "' data-f='" + Ams.esc(r.file) + "'>安装</button>";
+    }}
+  ];
+  var pcols = [
+    {k: "name", label: "已装插件"},
+    {k: "id", label: "id", cls: "mono small"},
+    {k: "version", label: "版本", cls: "small"},
+    {k: "_", label: "操作", fmt: function (_, r) {
+      return "<button class='mini danger' data-rm='" + Ams.esc(r.id) + "'>卸载</button>";
+    }}
+  ];
+  document.getElementById("pane").innerHTML =
+    "<div class='card'><div class='toolbar' style='margin-bottom:10px'>" +
+    "<label class='mini' style='cursor:pointer;padding:6px 10px;border:1px solid var(--line);border-radius:8px'>" +
+    "上传插件包<input type='file' id='up' accept='.tar.gz,.tgz,.tar' style='display:none'></label>" +
+    "<span class='small muted'>≤700KB 直接上传；更大的包 scp 到 " + Ams.esc((PKG.dirs || [])[1] || "") + " 后点刷新</span>" +
+    "<span class='grow'></span><button id='btn-pkg-refresh'>刷新</button></div>" +
+    Ams.table({cols: cols, rows: PKG.items || [], empty: "没有可用插件包"}) +
+    "<div class='small muted' style='margin-top:8px'>扫描目录：" +
+    (PKG.dirs || []).map(function (d) { return "<span class='mono'>" + Ams.esc(d) + "</span>"; }).join(" · ") + "</div></div>" +
+    "<div class='card' style='margin-top:12px'><h3 style='margin-top:0'>已安装插件（" + (PKG.installed || []).length + "）</h3>" +
+    Ams.table({cols: pcols, rows: PKG.installed || [], empty: "还没有插件"}) + "</div>";
+  var up = document.getElementById("up");
+  up.addEventListener("change", function () { upload(this.files[0]); });
+  bind("btn-pkg-refresh", function () { loadPkg(true); });
+}
+
+function bind(id, fn) { var el = document.getElementById(id); if (el) el.addEventListener("click", fn); }
+
+function upload(file) {
+  if (!file) return;
+  if (file.size > 700 * 1024) { Ams.toast("文件超过 700KB，请用 scp 传到 packages 目录"); return; }
+  var fr = new FileReader();
+  fr.onload = function () {
+    var b64 = String(fr.result).split(",")[1] || "";
+    Ams.api("upload", {name: file.name, data: b64}).then(function (d) {
+      Ams.toast("已上传 " + d.size_h); loadPkg(true);
+    }, function (e) { Ams.toast(e.message); });
+  };
+  fr.readAsDataURL(file);
+}
+
+function loadPkg(render) {
+  return Ams.api("packages").then(function (d) { PKG = d; if (render !== false) { panePkg(); loadStatus(); } },
+    function (e) { document.getElementById("pane").innerHTML = "<div class='card'><div class='hintbox'>" + Ams.esc(e.message) + "</div></div>"; });
+}
+
+function loadStatus() {
+  return Ams.api("status").then(function (d) { ST = d; top(); }, function () {});
+}
+
+function loadComp() {
+  return Ams.api("components").then(function (d) { COMPS = d.items || []; paneComp(); loadStatus(); },
+    function (e) { document.getElementById("pane").innerHTML = "<div class='card'><div class='hintbox'>" + Ams.esc(e.message) + "</div></div>"; });
+}
+
+document.addEventListener("click", function (e) {
+  var t = e.target.closest("[data-tab]");
+  if (t) {
+    TAB = t.getAttribute("data-tab");
+    document.querySelectorAll(".tabs button").forEach(function (b) { b.classList.toggle("on", b === t); });
+    if (TAB === "comp") loadComp(); else loadPkg();
+    return;
+  }
+  var c = e.target.closest("[data-comp]");
+  if (c) {
+    var id = c.getAttribute("data-comp"), name = c.getAttribute("data-name");
+    Ams.confirm({title: "安装 " + name,
+      text: "会执行 apt 安装。<br>磁盘约 " + c.getAttribute("data-size") + " MB，建议内存 " +
+        c.getAttribute("data-mem") + " MB。<br>内存不够也能装，但并发上来可能被 OOM —— 自己权衡。",
+      ok: "开始安装", onConfirm: function () {
+        return Ams.api("component_install", {id: id}).then(function (d) {
+          Ams.toast(d.detail || "已安装"); return loadComp();
+        });
+      }});
+  }
+  var p = e.target.closest("[data-pkg]");
+  if (p) {
+    var path = p.getAttribute("data-pkg");
+    Ams.confirm({title: "安装插件包", text: "包：<span class='mono'>" + Ams.esc(p.getAttribute("data-f")) +
+      "</span><br>会先校验结构（单顶层目录、目录名=plugin.json id、无链接/路径穿越），再解压到 plugins/。",
+      ok: "安装", onConfirm: function () {
+        return Ams.api("package_install", {path: path}).then(function (d) {
+          Ams.modal({title: "安装完成", body: "<div class='kv'><b>插件</b><span>" + Ams.esc(d.name) + " " + Ams.esc(d.version) +
+            "</span><b>文件数</b><span>" + d.files + "</span><b>目录</b><span class='mono small'>" + Ams.esc(d.dir) +
+            "</span></div><div class='small muted' style='margin-top:8px'>" + Ams.esc(d.detail) +
+            "<br>刷新浏览器后左侧会出现新插件入口。</div>", buttons: [{text: "好"}]});
+          return loadPkg();
+        });
+      }});
+  }
+  var r = e.target.closest("[data-rm]");
+  if (r) {
+    var pid = r.getAttribute("data-rm");
+    Ams.confirm({title: "卸载插件", danger: true, needWord: pid,
+      text: "会先跑 run.sh uninstall，再把目录移到 trash（可恢复）。输入插件 id <b>" + Ams.esc(pid) + "</b> 确认。",
+      ok: "卸载", onConfirm: function () {
+        return Ams.api("package_remove", {id: pid, confirm: pid}).then(function (d) {
+          Ams.toast(d.detail || "已卸载"); return loadPkg();
+        });
+      }});
+  }
+});
+
+loadComp();
+</script>
+</body>
+</html>

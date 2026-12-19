@@ -1,0 +1,123 @@
+{
+  "id": "store",
+  "name": "软件商店",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "软件商店：① nginx/MariaDB/PHP/Redis/certbot 等系统组件一键 apt 安装 ② 插件包（.tar.gz）上传、校验、安装、卸载。所有安装都会先告知磁盘与内存代价",
+  "capabilities": [
+    {
+      "label": "组件一键装",
+      "hint": "10 个常用组件的白名单，apt 安装后自动 enable 服务"
+    },
+    {
+      "label": "插件包管理",
+      "hint": "结构校验：单顶层目录、目录名=plugin.json id、禁符号链接与路径穿越"
+    },
+    {
+      "label": "上传/卸载",
+      "hint": "≤700KB 直接上传；大包用 scp 传到 packages 目录后扫描安装"
+    },
+    {
+      "label": "代价透明",
+      "hint": "安装前显示磁盘占用与内存建议，仅提示不拦截"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "store"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/store.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "store",
+        "label": "软件商店",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/store/run.sh",
+        "install"
+      ]
+    ],
+    "form": [],
+    "hint": "插件本身不装任何东西；组件安装和插件包安装都在页面里按需触发。"
+  },
+  "actions": [],
+  "services": [],
+  "logs": [],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/store/api.py",
+        "status"
+      ],
+      "timeout": 20,
+      "desc": "概览：已装组件/可用包/磁盘"
+    },
+    "components": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/store/api.py",
+        "components"
+      ],
+      "timeout": 40,
+      "desc": "组件清单与安装状态"
+    },
+    "component_install": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/store/api.py",
+        "component_install"
+      ],
+      "timeout": 900,
+      "desc": "apt 一键装组件（白名单）"
+    },
+    "packages": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/store/api.py",
+        "packages"
+      ],
+      "timeout": 30,
+      "desc": "插件包列表与已装插件"
+    },
+    "package_install": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/store/api.py",
+        "package_install"
+      ],
+      "timeout": 300,
+      "desc": "安装插件包（严格校验后解压）"
+    },
+    "package_remove": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/store/api.py",
+        "package_remove"
+      ],
+      "timeout": 180,
+      "desc": "卸载插件（需输入 id 确认）"
+    },
+    "upload": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/store/api.py",
+        "upload"
+      ],
+      "timeout": 60,
+      "desc": "上传插件包（≤700KB）"
+    }
+  }
+}

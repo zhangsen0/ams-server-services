@@ -22,7 +22,13 @@ plugins/
   cron/plugin.json         计划任务（自带 UI）
   monitor/plugin.json      系统监控（自带 UI）
   docker/plugin.json       Docker 管理（自带 UI，直连 Engine API）
-  _shared/                 插件共用运行库与前端 SDK（下划线开头，不当作插件加载）
+  site/plugin.json         nginx 站点体系（自带 UI：站点/反代/伪静态/SSL/日志）
+  db/plugin.json           MySQL/MariaDB 管理（自带 UI：库/用户/导入导出/执行 SQL）
+  php/plugin.json          PHP 运行环境（自带 UI：配置/扩展/进程池/日志）
+  terminal/plugin.json     Web 终端（自带 UI：pty + unix socket，默认关闭）
+  store/plugin.json        软件商店（自带 UI：组件 apt 安装 + 插件包安装/卸载）
+  _shared/                 插件共用运行库（lib.sh）、后端 SDK（ams_api.py）与前端 SDK（ui/ams.js）
+  _template/               可复制的参考实现（api.py + run.sh + ui/index.html）
   _template/plugin.json    模板（下划线开头的目录被跳过）
 ```
 
@@ -285,7 +291,7 @@ plugins/
 
 面板不联网拉索引。市场就是 `$PREFIX/plugins/` 目录本身：
 
-- 仓库内置 25 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
+- 仓库内置 30 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
 - 未安装的插件自动列在「插件市场」区域，点「安装」走通用向导；
 - 自己写插件只要把目录放进去（`plugins/<id>/plugin.json` + 可选 `run.sh`），刷新页面即可出现；
 - 卸载只清服务/配置，不删插件目录，随时可重装。
@@ -303,7 +309,7 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 # 面板「插件」页刷新即可看到
 ```
 
-### 8.1 四个带 UI 的内置功能插件
+### 8.1 九个带 UI 的内置功能插件
 
 | 插件 | 页签 | 后端 | 说明 |
 |---|---|---|---|
@@ -311,9 +317,17 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 | `cron` | 计划任务 | `plugins/cron/api.py` | 真源 `/etc/ams/plugins/cron.json`，crontab 是投影；只替换 `# ams:<8位id>\|` 标记行 |
 | `monitor` | 监控 | `plugins/monitor/api.py` | 纯 `/proc` 解析，无 psutil；`tick.sh` 定时采样到 `/var/log/ams/monitor.jsonl` |
 | `docker` | Docker | `plugins/docker/api.py` | 直连 Engine API（unix/tcp/https），零依赖；18 个端点，默认只读 + 受控写；`P_HOST` 可指向远端 daemon |
+| `site` | 网站 | `plugins/site/api.py` | nginx 站点：PHP/静态/反代(含 WS)/跳转，7 种伪静态模板，`nginx -t` 失败自动回滚，LE/自传证书，按站点切分日志 |
+| `db` | 数据库 | `plugins/db/api.py` | MySQL/MariaDB：库与用户管理、导入导出、受控 SQL（默认关闭）。密码走临时 `--defaults-file`，**不进 argv、不进日志** |
+| `php` | PHP | `plugins/php/api.py` | 多版本探测、fpm 启停、`conf.d/99-ams.ini` 白名单改配置、扩展 apt 安装、进程池与日志 |
+| `terminal` | 终端 | `plugins/terminal/daemon.py` + `api.py` | 真 pty（`pty.fork` + bash），单线程 select，unix socket 0600，**默认关闭**，最多 3 会话、30 分钟空闲回收 |
+| `store` | 软件商店 | `plugins/store/api.py` | 10 个系统组件一键 apt 安装 + 插件包（`.tar.gz`）上传/结构校验/安装/卸载（卸载进 trash 可恢复） |
 
-这四个插件的共同点：**没有常驻进程**，面板只在请求时起一次 python（RSS ≈ 10MB，毫秒级退出），
-128M 机器也能跑。分片上传/下载把单次请求体压在 1MB 以内。
+共同点：**没有常驻进程**（`terminal` 的 daemon 只在打开终端时存在，关掉即退），
+面板只在请求时起一次 python（RSS ≈ 10–30MB，毫秒级退出）。分片上传/下载把单次请求体压在 1MB 以内。
+新插件的后端一律用 `plugins/_shared/ams_api.py`（`Ams` 类：配置/协议/校验/执行/文件/缓存/展示），
+前端用 `plugins/_shared/ui/ams.js`（`table/form/modal/confirm/poll`），
+契约见 [插件架构](plugin-arch.md)，可复制实现见 `plugins/_template/`。
 
 与宝塔面板的功能对照、以及哪些「宝塔功能」在小内存上根本做不了，见
 [宝塔功能对照](baota-parity.md)。
@@ -343,8 +357,14 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 
 ---
 
-## 10. 小内存约束
+## 10. 内存与依赖策略（1.16.0 起）
 
-- 不要在插件里常驻 Python/Panel 类进程；面板不加载插件代码，只读 JSON。
+- **只提示，不拦截**：插件不再用 `need_mem` 硬卡安装。代价写进 `capabilities` 与
+  后端返回的 `warn` 字段（`Ams.mem_hint(mb, name)`），由用户自己权衡。
+- 安装任何重组件（MariaDB / PHP / dockerd）前，界面上必须先显示：装什么包、占多少磁盘、建议多少内存。
+- 仍不建议在 128M 机器上跑数据库/容器；但那由内存说话，不由面板替用户决定。
+- 不要在插件里常驻 Python 类进程；面板不加载插件代码，只读 JSON。
 - 插件动作执行超时 180 秒，输出汇总到「操作输出」，不落额外状态文件。
 - 插件探测只做文件 `stat` / 进程匹配 / 读小文件，避免每次刷新都跑重命令。
+- 依赖可以自由引入（apt / 系统二进制 / pip），但必须可降级：缺依赖时报一条人话错误，
+  而不是抛 traceback（各插件的 `which`/`have` 分支即为此）。

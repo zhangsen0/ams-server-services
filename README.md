@@ -2,7 +2,8 @@
 
 面向 **128M 内存** 小 VPS / NAT 小鸡的节点服务器方案：原生 **Xray + Sing-box** 双内核，加一个**只做服务器管理**的轻量面板；节点、Argo、WARP、EasyTier 全部是**可插拔插件**，内核二进制来自**可选、可自定义、可离线**的「内核源」（只支持公开仓库）。
 
-不装宝塔、不装 gost、不跑 watchdog、不用 Docker、不引入数据库——把内存留给内核。
+不装宝塔、不装 gost、不跑 watchdog。Docker 与数据库从 1.16.0 起**可以管**（`docker` / `db` 插件），
+但默认一样都不装——把内存留给内核，重组件按需再上。
 
 ```text
 实测 RSS（Debian 12 精简容器）：面板 20MB + Xray 28MB + Sing-box 45MB
@@ -17,7 +18,15 @@
 （`P_HOST=tcp://10.0.0.5:2375`）。覆盖容器/镜像/网络/卷/存储五类资源、按 compose 项目批量启停、
 日志与实时 stats、可选的受控 `exec`。宝塔式功能覆盖情况见 [宝塔功能对照](docs/baota-parity.md)。
 
-当前版本 **1.15.0**（以仓库根目录 `VERSION` 为准）。
+**1.16.0 起对齐宝塔全部主要功能**：新增五个功能插件——`site`（nginx 站点/反代/伪静态/SSL）、
+`db`（MySQL/MariaDB）、`php`（PHP-FPM 运行时）、`terminal`（真 pty Web 终端）、`store`（软件商店 + 插件包）。
+同时抽出公共后端 SDK `plugins/_shared/ams_api.py` 与前端组件 `plugins/_shared/ui/ams.js`，
+并把 `panel/panel.py` 从 2739 行拆成 4 个模块（剩 727 行）。
+
+**内存策略变了**：不再用 `need_mem` 硬拦安装，「装不下」改成安装确认框里的显式代价提示
+（装什么包 / 占多少磁盘 / 建议多少内存），装不装由你决定。详见 [宝塔功能对照](docs/baota-parity.md)。
+
+当前版本 **1.16.0**（以仓库根目录 `VERSION` 为准）。
 
 ---
 
@@ -144,7 +153,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-内置 25 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
+内置 30 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
 
 | 插件 | 说明 | 常驻 |
 |---|---|---|
@@ -173,6 +182,11 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 | `cron` | **计划任务**（自带 UI）：crontab 增删改查、启停、立即执行、输出日志 | 无 |
 | `monitor` | **系统监控**（自带 UI）：负载/CPU/内存/磁盘/网卡、TOP 进程、监听端口、历史折线 | 无 |
 | `docker` | **Docker 管理**（自带 UI）：直连 Engine API（不装 docker CLI / dockerd），容器/镜像/网络/卷/存储、按项目批量启停、日志与 stats、受控 exec、创建容器；可管远端 daemon | 无 |
+| `site` | **网站管理**（自带 UI）：nginx 站点 PHP/静态/反代(含 WS)/跳转，7 种伪静态模板，`nginx -t` 失败自动回滚，自传证书 + LE 签发，按站点切分日志 | 无 |
+| `db` | **数据库**（自带 UI）：MySQL/MariaDB 库与用户、导入导出、受控 SQL（默认关）；密码只走临时 defaults-file，不进 argv | 目标进程 |
+| `php` | **PHP 运行时**（自带 UI）：多版本探测/安装、PHP-FPM 启停、`99-ams.ini` 白名单改配置、扩展安装、进程池与日志 | 目标进程 |
+| `terminal` | **Web 终端**（自带 UI）：真 pty + `bash -l`，unix socket 0600，窗口 resize，3 会话 / 30 分钟空闲回收；**默认关闭** | 按需 |
+| `store` | **软件商店**（自带 UI）：10 个系统组件一键装 + 插件包上传/结构校验/安装/卸载（卸载进 trash 可恢复） | 无 |
 
 清单关键字段：
 
@@ -335,6 +349,19 @@ bash tools/test-plugin-ui.sh
 create 拒绝 privileged 与相对路径、exec 默认关闭、compose 只按 label 分组、连接异常有明确文案；
 `--live` 才额外对本机真实 socket 做只读冒烟。
 
+1.16.0 新增的测试（全部对着 mock 或临时目录，不碰宿主）：
+
+| 脚本 | 断言 | 覆盖 |
+|---|---|---|
+| `tools/test-site-api.sh` | 47 | 渲染/伪静态/反代 WS/`nginx -t` 失败回滚/启停/日志/证书上传/无 nginx 分支 |
+| `tools/test-db-api.sh` | 47 | 库与用户校验/密码不进 argv/导入导出/SQL 开关与超时/危险语句拒绝 |
+| `tools/test-php-api.sh` | 32 | 版本探测/`99-ams.ini` 白名单/扩展安装/fpm 控制/池与日志 |
+| `tools/test-store-api.sh` | 55 | 10 组件清单/恶意包五种（穿越、符号链接、双顶层、坏 id、缺 meta）/覆盖需 force+confirm/卸载进 trash/上传各色拒绝 |
+| `tools/test-terminal-api.sh` | 26 | 默认关闭拒绝/真 bash 输出/增量游标/resize/会话上限/超长输入拒绝/停服后自动拉起 |
+
+现状：`smoke.sh` 全通过、`test-plugins.sh` 30 个插件全通过、`test-docker-api.sh` 93 项、
+`test-plugins-api.sh` 46 项、`test-plugin-ui.sh` 46 项、`test-sources.sh` 17 项。
+
 ---
 
 ## 八、常用命令
@@ -411,7 +438,11 @@ bin/ams                     CLI：部署、状态、日志、订阅、内核源�
 lib/protocols.tsv           协议单一真源
 lib/binaries.tsv            内核二进制清单（id/relpath/arch/镜像名/sha256）
 lib/easytier-install.sh     EasyTier 安装逻辑
-panel/panel.py              面板 HTTP 层：路由、鉴权、页面渲染入口
+panel/panel.py              面板 HTTP 层：路由分发 + 页面渲染入口（727 行）
+panel/auth.py               认证：密码校验、会话 cookie 签名、CSRF、登录限速
+panel/jobs.py               长任务：后台 subprocess + 脱敏日志 + 状态查询
+panel/relay_host.py         EasyTier 中继的宿主侧逻辑（校验/健康检查/安装任务）
+panel/plugins_host.py       插件宿主：扫描清单、渲染入口、转发插件 API、插件参数与升级
 panel/core.py               基础层：路径/配置常量 + 工具函数
 panel/ui.py                 前端：登录页与单页应用（纯静态字符串）
 panel/relay.py              EasyTier 数据层：配置、TOML 映射、参数生成
@@ -423,6 +454,8 @@ tools/smoke.sh              面板接口冒烟
 tools/test-cli.sh           CLI 命令树与错误路径
 tools/test-plugins.sh       插件清单与脚本自检
 tools/test-sources.sh       内核源单元测试
+tools/test-{site,db,php,store,terminal}-api.sh   1.16.0 功能插件测试
+tools/mock-mysql.py         假 MySQL 客户端（db 插件测试用）
 config/                     env 样例
 docs/                       protocols / panel / memory / easytier / plugins / sources
 ```
@@ -445,6 +478,8 @@ docs/                       protocols / panel / memory / easytier / plugins / so
 - 订阅由面板直接输出，省掉 busybox httpd。
 - 128M 实测建议：面板 + `vlpt` + `hypt` ≈ 93MB；5 个全开约 105–120MB，会触发 OOM。
 - EasyTier 中继与节点不建议同机：core 常驻约 54MB。
+- 1.16.0 起 MariaDB / PHP-FPM / dockerd **可以装**，但只给提示不拦截：
+  建议内存分别在 1G / 512M / 512M 以上（`db` / `php` / `store` 插件安装时会写明代价）。
 
 详见 [docs/memory.md](docs/memory.md)。
 

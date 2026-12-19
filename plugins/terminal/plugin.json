@@ -1,0 +1,216 @@
+{
+  "id": "terminal",
+  "name": "终端",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "Web 终端：经 unix socket + pty 直连本机 shell，零依赖实现（对标宝塔「终端」）；默认关闭，开启即等于面板用户拥有 root shell",
+  "capabilities": [
+    {
+      "label": "真实 pty",
+      "hint": "bash -l 起会话，支持 vim/top 等交互程序的基础操作"
+    },
+    {
+      "label": "会话管理",
+      "hint": "最多 3 个并发，空闲 30 分钟自动回收，进程退出立即回收"
+    },
+    {
+      "label": "只走 unix socket",
+      "hint": "/run/ams-terminal.sock（0600，root only），不开任何 TCP 端口"
+    },
+    {
+      "label": "默认关闭",
+      "hint": "P_ENABLED=0，需要时在插件参数里显式打开"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "terminal"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/terminal.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "terminal",
+        "label": "终端",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/terminal/run.sh",
+        "install",
+        "P_ENABLED={{enabled}}",
+        "P_MAX_SESSIONS={{max_sessions}}",
+        "P_IDLE={{idle}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "enabled",
+        "type": "select",
+        "label": "启用终端",
+        "default": "0",
+        "options": [
+          {
+            "value": "0",
+            "label": "否（推荐，默认）"
+          },
+          {
+            "value": "1",
+            "label": "是，允许 root shell"
+          }
+        ],
+        "hint": "开启后，任何能登录面板的人都能执行任意 root 命令"
+      },
+      {
+        "key": "max_sessions",
+        "type": "number",
+        "label": "最大会话数",
+        "default": 3
+      },
+      {
+        "key": "idle",
+        "type": "number",
+        "label": "空闲回收（秒）",
+        "default": 1800
+      }
+    ],
+    "hint": "只监听 /run/ams-terminal.sock（0600）。风险提示：终端等于 root shell，不要长期开着。"
+  },
+  "settings": {
+    "kind": "apply",
+    "file": "{{confdir}}/plugins/terminal.env",
+    "form": [
+      {
+        "key": "enabled",
+        "type": "select",
+        "label": "启用终端",
+        "default": "0",
+        "options": [
+          {
+            "value": "0",
+            "label": "否（关闭）"
+          },
+          {
+            "value": "1",
+            "label": "是，允许 root shell"
+          }
+        ],
+        "hint": "等于把 root shell 交给所有面板用户，用完请关掉"
+      },
+      {
+        "key": "max_sessions",
+        "type": "number",
+        "label": "最大会话数",
+        "default": 3,
+        "min": 1,
+        "max": 20
+      },
+      {
+        "key": "idle",
+        "type": "number",
+        "label": "空闲回收（秒）",
+        "default": 1800,
+        "min": 60,
+        "max": 86400
+      }
+    ],
+    "hint": "保存后立即生效：关闭开关会停掉守护进程与全部在线会话。",
+    "reload": [
+      [
+        "{{prefix}}/plugins/terminal/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "actions": [],
+  "services": [],
+  "logs": [
+    {
+      "label": "终端守护进程日志",
+      "path": "{{logdir}}/terminal/daemon.log"
+    }
+  ],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "status"
+      ],
+      "timeout": 20,
+      "desc": "终端开关、daemon 与在线会话"
+    },
+    "start": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "start"
+      ],
+      "timeout": 30,
+      "desc": "启动终端守护进程"
+    },
+    "stop": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "stop"
+      ],
+      "timeout": 20,
+      "desc": "停止守护进程（会杀掉全部会话）"
+    },
+    "open": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "open"
+      ],
+      "timeout": 25,
+      "desc": "开会话（pty + shell）"
+    },
+    "read": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "read"
+      ],
+      "timeout": 20,
+      "desc": "读取输出增量（off 游标）"
+    },
+    "write": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "write"
+      ],
+      "timeout": 20,
+      "desc": "写入按键/命令"
+    },
+    "resize": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "resize"
+      ],
+      "timeout": 20,
+      "desc": "调整终端宽高"
+    },
+    "close": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/terminal/api.py",
+        "close"
+      ],
+      "timeout": 15,
+      "desc": "关闭会话"
+    }
+  }
+}

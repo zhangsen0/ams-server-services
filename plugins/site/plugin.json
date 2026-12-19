@@ -1,0 +1,261 @@
+{
+  "id": "site",
+  "name": "网站",
+  "version": "1.0.0",
+  "category": "web",
+  "description": "nginx 站点体系：多域名、PHP/静态/反代/跳转、伪静态模板、SSL（上传或 Let's Encrypt）、防盗链、目录保护、限速、日志（对标宝塔「网站」页）",
+  "capabilities": [
+    "站点增删改查，改完自动 nginx -t，失败回滚不会把 nginx 配挂",
+    {
+      "label": "四种站点类型",
+      "hint": "PHP(fastcgi) / 静态 / 反向代理(含 WebSocket) / 301 跳转"
+    },
+    "多域名绑定、自定义监听端口、网站根目录一键创建",
+    {
+      "label": "伪静态模板",
+      "hint": "WordPress / Laravel / ThinkPHP / Typecho / Nextcloud / Discuz / SPA，也可自定义"
+    },
+    {
+      "label": "SSL",
+      "hint": "上传证书或 certbot 一键申请 Let's Encrypt；强制 HTTPS、HSTS 开关"
+    },
+    "防盗链、目录保护、限速、gzip、访问/错误日志查看与清空",
+    "站点启停、删除（可选连带删除站点目录）"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "web-server",
+    "site"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/site.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "site",
+        "label": "网站",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/site/run.sh",
+        "install",
+        "P_SITE_ROOT={{site_root}}",
+        "P_INSTALL_NGINX={{install_nginx}}",
+        "P_VHOST_DIR={{vhost_dir}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "site_root",
+        "type": "text",
+        "label": "网站根目录",
+        "default": "/www/wwwroot",
+        "hint": "所有站点的父目录，站点默认建在它下面"
+      },
+      {
+        "key": "install_nginx",
+        "type": "select",
+        "label": "同时安装 nginx",
+        "default": "1",
+        "options": [
+          {
+            "value": "1",
+            "label": "是（apt 安装并启动）"
+          },
+          {
+            "value": "0",
+            "label": "否，我已有 nginx"
+          }
+        ]
+      },
+      {
+        "key": "vhost_dir",
+        "type": "text",
+        "label": "vhost 目录",
+        "placeholder": "留空自动探测",
+        "hint": "留空则按 /etc/nginx/conf.d、sites-enabled、宝塔 vhost 顺序自动找"
+      }
+    ],
+    "hint": "面板只生成 ams-<站点名>.conf，不碰你自己的配置文件。改动都会先 nginx -t 校验。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/site.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/site/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "actions": [
+    {
+      "id": "reload",
+      "label": "重载 nginx",
+      "confirm": "校验并重载 nginx 配置？"
+    }
+  ],
+  "services": [],
+  "logs": [
+    {
+      "label": "nginx 错误日志",
+      "path": "/var/log/nginx/error.log"
+    }
+  ],
+  "api": {
+    "nginx": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "nginx"
+      ],
+      "timeout": 20,
+      "desc": "nginx 状态、vhost 目录、配置校验、伪静态模板"
+    },
+    "list": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "list"
+      ],
+      "timeout": 20,
+      "desc": "站点列表"
+    },
+    "get": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "get"
+      ],
+      "timeout": 25,
+      "desc": "站点详情（含生成的 nginx 配置）"
+    },
+    "save": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "save"
+      ],
+      "timeout": 60,
+      "desc": "新建/编辑站点：生成配置→校验→reload，失败回滚"
+    },
+    "toggle": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "toggle"
+      ],
+      "timeout": 60,
+      "desc": "启用/停用站点"
+    },
+    "remove": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "remove"
+      ],
+      "timeout": 60,
+      "desc": "删除站点（可选删目录）"
+    },
+    "reload": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "reload"
+      ],
+      "timeout": 40,
+      "desc": "校验并重载 nginx"
+    },
+    "logs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "logs"
+      ],
+      "timeout": 20,
+      "desc": "访问/错误日志"
+    },
+    "log_clear": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "log_clear"
+      ],
+      "timeout": 15,
+      "desc": "清空站点日志"
+    },
+    "cert_upload": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "cert_upload"
+      ],
+      "timeout": 30,
+      "desc": "上传 SSL 证书与私钥"
+    },
+    "cert_le": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "cert_le"
+      ],
+      "timeout": 200,
+      "desc": "申请 Let's Encrypt 证书（certbot webroot）"
+    },
+    "cert_off": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "cert_off"
+      ],
+      "timeout": 60,
+      "desc": "关闭站点 SSL"
+    },
+    "php_versions": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "php_versions"
+      ],
+      "timeout": 15,
+      "desc": "本机可用的 php-fpm 版本"
+    },
+    "dirs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "dirs"
+      ],
+      "timeout": 15,
+      "desc": "站点根目录列表"
+    },
+    "install_nginx": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "install_nginx"
+      ],
+      "timeout": 400,
+      "desc": "安装并启动 nginx"
+    },
+    "install_certbot": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/site/api.py",
+        "install_certbot"
+      ],
+      "timeout": 300,
+      "desc": "安装 certbot"
+    }
+  }
+}

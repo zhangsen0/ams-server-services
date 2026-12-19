@@ -601,7 +601,7 @@ install -m 0755 "$SRC/bin/ams" "$PREFIX/bin/ams"
 for f in "$SRC"/lib/*.sh "$SRC"/lib/*.tsv "$SRC"/lib/*.py; do
     [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/lib/$(basename "$f")"
 done
-cp -a "$SRC/panel/." "$PREFIX/panel/"   # panel.py + core.py + ui.py + relay.py
+cp -a "$SRC/panel/." "$PREFIX/panel/"   # panel.py + core/auth/jobs/relay_host/plugins_host + ui/relay
 rm -rf "$PREFIX/panel/__pycache__"       # 别把编译缓存带进运行目录
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"
 install -m 0644 "$SRC/VERSION" "$PREFIX/VERSION"

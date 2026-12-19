@@ -69,3 +69,15 @@ max-height:86vh;overflow:auto}
 .bar{height:6px;background:var(--bar);border-radius:99px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--blue)}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+/* ---- 组件补充（_shared/ui/ams.js 的 Ams.table/form/modal 用到） */
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field>label{padding-left:2px}
+.dialog.wide{width:min(880px,100%)}
+.dialog .dlg-body{max-height:none}
+.spin{display:inline-block;width:11px;height:11px;margin-right:6px;border:2px solid currentColor;
+border-right-color:transparent;border-radius:50%;animation:ams-spin .7s linear infinite;vertical-align:-1px;opacity:.7}
+@keyframes ams-spin{to{transform:rotate(360deg)}}
+.log{background:var(--pre);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;
+max-height:56vh;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px}
+.kv b{font-weight:600;color:var(--muted);font-size:12px}

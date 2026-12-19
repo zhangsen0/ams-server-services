@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>数据库</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
+.cards .card{padding:10px 12px}
+.cards .n{font-size:18px;font-weight:600}
+.cards .l{font-size:11px;color:var(--muted)}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.tabs button{border:0;background:none;padding:8px 12px;border-bottom:2px solid transparent;border-radius:0}
+.tabs button.on{border-bottom-color:var(--blue);color:var(--blue);font-weight:600}
+.hintbox{border:1px solid #f0c46b;background:rgba(240,196,107,.12);border-radius:10px;padding:10px 12px;
+font-size:12.5px;margin-bottom:12px}
+.sqlout{max-height:46vh;overflow:auto}
+</style>
+</head>
+<body>
+<div id="top"></div>
+<div class="tabs">
+  <button data-tab="dbs" class="on">数据库</button>
+  <button data-tab="users">用户</button>
+  <button data-tab="sql">执行 SQL</button>
+</div>
+<div id="pane"></div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+Ams.init();
+var ST = {}, DBS = [], USERS = [], TAB = "dbs";
+
+function top() {
+  var i = ST.info || {};
+  var conn = ST.ok ? Ams.pill("已连接", true) : Ams.pill("连接失败", false);
+  var h = "<div class='toolbar'>" + conn +
+    "<span class='small muted'>" + Ams.esc((i.mode === "local" ? "本机 " : "") + (i.host || "") +
+      (i.socket ? " · " + i.socket : ":" + (i.port || "")) + " · " + (i.user || "")) + "</span>" +
+    "<span class='grow'></span>" +
+    "<button id='btn-test'>测试连接</button>" +
+    (i.server_installed ? "" : "<button class='primary' id='btn-inst'>安装 MariaDB</button>") +
+    "<button id='btn-refresh'>刷新</button></div>";
+  h += "<div class='cards'>" +
+    card(i.version || "-", "版本") +
+    card((i.threads || 0) + " / " + (i.max_connections || 0), "连接数") +
+    card((DBS.length || 0), "数据库数") +
+    card((i.datadir_mb || 0) + " MB", "数据目录") +
+    card(i.uptime ? Ams.time ? Math.floor(i.uptime / 86400) + " 天" : "-" : "-", "已运行") +
+    "</div>";
+  if (ST.warn) h += "<div class='hintbox'>" + Ams.esc(ST.warn) + "</div>";
+  if (!ST.ok && i.error) h += "<div class='hintbox'>连接失败：" + Ams.esc(i.error) +
+    "<br>到「参数」里填写远端主机/端口/账号，或点上面的「安装 MariaDB」在本机装一个。</div>";
+  document.getElementById("top").innerHTML = h;
+  bind("btn-test", function (b) { Ams.busy(b, Ams.api("test").then(function (d) { Ams.toast("连接正常 · " + d.version + " · " + d.ms + "ms"); return loadStatus(); })); });
+  bind("btn-inst", function (b) {
+    Ams.confirm({title: "安装 MariaDB", text: "会执行 apt-get install mariadb-server 并启动服务。内存小的机器建议先加 swap。",
+      ok: "开始安装", onConfirm: function () { return Ams.api("install_local").then(function (d) { Ams.toast(d.detail || "已安装"); return loadStatus(); }); }});
+  });
+  bind("btn-refresh", function () { loadAll(); });
+}
+
+function card(n, l) { return "<div class='card'><div class='n'>" + Ams.esc(n) + "</div><div class='l'>" + Ams.esc(l) + "</div></div>"; }
+
+function bind(id, fn) {
+  var el = document.getElementById(id);
+  if (el) el.addEventListener("click", function () { fn(this); });
+}
+
+function paneDbs() {
+  var cols = [
+    {k: "name", label: "数据库", fmt: function (v) { return "<b>" + Ams.esc(v) + "</b>"; }},
+    {k: "tables", label: "表", cls: "mono"},
+    {k: "mb", label: "大小(MB)", cls: "mono"},
+    {k: "collation", label: "排序规则", cls: "small muted"},
+    {k: "_", label: "操作", fmt: function (_, r) {
+      var n = Ams.esc(r.name);
+      return "<div class='row' style='gap:4px'>" +
+        "<button class='mini' data-act='tables' data-db='" + n + "'>表</button>" +
+        "<button class='mini' data-act='dump' data-db='" + n + "'>导出</button>" +
+        "<button class='mini danger' data-act='drop' data-db='" + n + "'>删除</button></div>";
+    }}
+  ];
+  document.getElementById("pane").innerHTML =
+    "<div class='toolbar'><button class='primary' id='btn-createdb'>新建数据库</button>" +
+    "<button id='btn-import'>导入 SQL</button></div>" +
+    "<div class='card'>" + Ams.table({cols: cols, rows: DBS, empty: "还没有数据库"}) + "</div>";
+  bind("btn-createdb", function () { createDb(); });
+  bind("btn-import", function () { importSql(); });
+}
+
+function paneUsers() {
+  var cols = [
+    {k: "user", label: "用户", cls: "mono"},
+    {k: "host", label: "主机", cls: "mono"},
+    {k: "plugin", label: "认证", cls: "small muted"},
+    {k: "_", label: "操作", fmt: function (_, r) {
+      return "<button class='mini danger' data-act='dropuser' data-u='" + Ams.esc(r.user) +
+        "' data-h='" + Ams.esc(r.host) + "'>删除</button>";
+    }}
+  ];
+  document.getElementById("pane").innerHTML =
+    "<div class='toolbar'><button class='primary' id='btn-createuser'>新建用户</button></div>" +
+    "<div class='card'>" + Ams.table({cols: cols, rows: USERS, empty: "还没有用户"}) + "</div>";
+  bind("btn-createuser", function () { createUser(); });
+}
+
+function paneSql() {
+  var allow = (ST.info || {});
+  document.getElementById("pane").innerHTML =
+    "<div class='card'><div class='hintbox'>" +
+    "只支持单条语句，20 秒超时，结果最多显示 200 行。执行 DROP/UPDATE 之类请自己确认条件。" +
+    "</div>" +
+    Ams.form([
+      {k: "db", label: "默认库（可选）", placeholder: "不填则用 SQL 里的全限定名"},
+      {k: "sql", label: "SQL", type: "textarea", placeholder: "SELECT 1;"}
+    ]) +
+    "<div class='row'><button class='primary' id='btn-run'>执行</button><span class='grow'></span>" +
+    "<span class='small muted' id='sqlmeta'></span></div>" +
+    "<div id='sqlout' class='sqlout' style='margin-top:12px'></div></div>";
+  bind("btn-run", function (b) {
+    var root = document.getElementById("pane");
+    var d = Ams.formData(root);
+    Ams.busy(b, Ams.api("sql", d).then(function (r) {
+      document.getElementById("sqlmeta").textContent = r.count + " 行 · " + r.ms + "ms" + (r.truncated ? "（已截断）" : "");
+      if (!r.columns.length) {
+        document.getElementById("sqlout").innerHTML = "<div class='empty'>执行成功，没有结果集</div>";
+        return;
+      }
+      var cols = r.columns.map(function (c) { return {k: c, label: c, cls: "mono small"}; });
+      var rows = r.rows.map(function (arr) {
+        var o = {};
+        r.columns.forEach(function (c, i) { o[c] = arr[i]; });
+        return o;
+      });
+      document.getElementById("sqlout").innerHTML = Ams.table({cols: cols, rows: rows, empty: "无数据"});
+    }));
+  });
+}
+
+function createDb() {
+  Ams.modal({
+    title: "新建数据库",
+    body: Ams.form([
+      {k: "name", label: "数据库名", required: true},
+      {k: "charset", label: "字符集", type: "select", value: "utf8mb4",
+       options: [{value: "utf8mb4", label: "utf8mb4（推荐）"}, {value: "utf8", label: "utf8"},
+                 {value: "gbk", label: "gbk"}, {value: "latin1", label: "latin1"}]}
+    ]),
+    buttons: [{text: "取消"}, {text: "创建", cls: "primary", onClick: function (m) {
+      return Ams.api("db_create", Ams.formData(m)).then(function () {
+        Ams.closeModal(); Ams.toast("已创建"); return loadAll();
+      });
+    }}]
+  });
+}
+
+function createUser() {
+  Ams.modal({
+    title: "新建用户",
+    body: Ams.form([
+      {k: "user", label: "用户名", required: true},
+      {k: "host", label: "允许的主机", value: "localhost", hint: "% 表示任意主机"},
+      {k: "password", label: "密码", type: "password", required: true, hint: "至少 8 位，含字母和数字"},
+      {k: "db", label: "授权数据库", type: "select", value: "", options:
+        [{value: "", label: "所有库（*.*）"}].concat(DBS.map(function (d) { return {value: d.name, label: d.name}; }))},
+      {k: "priv", label: "权限", type: "select", value: "read",
+       options: [{value: "read", label: "只读"}, {value: "write", label: "读写"}, {value: "all", label: "全部"}]}
+    ]),
+    buttons: [{text: "取消"}, {text: "创建", cls: "primary", onClick: function (m) {
+      return Ams.api("user_create", Ams.formData(m)).then(function () {
+        Ams.closeModal(); Ams.toast("用户已创建"); return loadAll();
+      });
+    }}]
+  });
+}
+
+function importSql() {
+  Ams.modal({
+    title: "导入 SQL",
+    body: Ams.form([
+      {k: "db", label: "导入到数据库", type: "select", value: "",
+       options: [{value: "", label: "选择数据库"}].concat(DBS.map(function (d) { return {value: d.name, label: d.name}; }))},
+      {k: "path", label: "服务器上的文件路径", placeholder: "/www/wwwroot/backup/dump.sql.gz",
+       hint: "只支持服务器本地文件（.sql 或 .sql.gz），大文件建议用命令行导入"}
+    ]),
+    buttons: [{text: "取消"}, {text: "开始导入", cls: "primary", onClick: function (m) {
+      var d = Ams.formData(m);
+      if (!d.db) { Ams.toast("请选择目标数据库"); return false; }
+      return Ams.api("import", d).then(function () {
+        Ams.closeModal(); Ams.toast("导入完成"); return loadAll();
+      });
+    }}]
+  });
+}
+
+function showTables(db) {
+  Ams.api("tables", {db: db, limit: 300}).then(function (d) {
+    var cols = [
+      {k: "name", label: "表名", cls: "mono"},
+      {k: "engine", label: "引擎", cls: "small"},
+      {k: "rows", label: "行数(估)", cls: "mono small"},
+      {k: "kb", label: "大小(KB)", cls: "mono small"},
+      {k: "comment", label: "注释", cls: "small muted"}
+    ];
+    Ams.modal({title: db + " · " + d.total + " 张表", wide: true,
+      body: Ams.table({cols: cols, rows: d.items, empty: "空库"}), buttons: [{text: "关闭"}]});
+  });
+}
+
+document.addEventListener("click", function (e) {
+  var t = e.target.closest("[data-tab]");
+  if (t) {
+    TAB = t.getAttribute("data-tab");
+    document.querySelectorAll(".tabs button").forEach(function (b) { b.classList.toggle("on", b === t); });
+    render(); return;
+  }
+  var b = e.target.closest("[data-act]");
+  if (!b) return;
+  var act = b.getAttribute("data-act");
+  if (act === "tables") showTables(b.getAttribute("data-db"));
+  if (act === "dump") {
+    Ams.busy(b, Ams.api("dump", {db: b.getAttribute("data-db")}).then(function (d) {
+      Ams.modal({title: "导出完成", body: "<div class='kv'><b>文件</b><span class='mono small'>" +
+        Ams.esc(d.path) + "</span><b>大小</b><span>" + d.size_h + "</span></div>" +
+        "<div class='small muted' style='margin-top:8px'>用「文件」插件可以下载它。</div>",
+        buttons: [{text: "关闭"}]});
+    }));
+  }
+  if (act === "drop") {
+    var db = b.getAttribute("data-db");
+    Ams.confirm({title: "删除数据库", danger: true, needWord: db,
+      text: "会执行 DROP DATABASE <b>" + Ams.esc(db) + "</b>，数据不可恢复。",
+      ok: "删除", onConfirm: function () {
+        return Ams.api("db_drop", {name: db, confirm: db}).then(function () {
+          Ams.toast("已删除"); return loadAll();
+        });
+      }});
+  }
+  if (act === "dropuser") {
+    var u = b.getAttribute("data-u"), h = b.getAttribute("data-h");
+    Ams.confirm({title: "删除用户", danger: true, needWord: "DELETE",
+      text: "删除用户 <b>" + Ams.esc(u) + "@" + Ams.esc(h) + "</b>？",
+      ok: "删除", onConfirm: function () {
+        return Ams.api("user_drop", {user: u, host: h, confirm: "DELETE"}).then(function () {
+          Ams.toast("已删除"); return loadAll();
+        });
+      }});
+  }
+});
+
+function render() {
+  if (TAB === "dbs") paneDbs();
+  else if (TAB === "users") paneUsers();
+  else paneSql();
+}
+
+function loadStatus() {
+  return Ams.api("status").then(function (d) { ST = d || {}; top(); }, function (e) {
+    ST = {ok: false, info: {error: e.message}}; top();
+  });
+}
+
+function loadAll() {
+  return loadStatus().then(function () {
+    if (!ST.ok) { render(); return; }
+    return Promise.all([
+      Ams.api("dbs").then(function (d) { DBS = d.items || []; }),
+      Ams.api("users").then(function (d) { USERS = d.items || []; })
+    ]).then(function () { top(); render(); }, function () { render(); });
+  });
+}
+
+loadAll();
+Ams.poll(function () { if (TAB === "dbs") loadStatus(); }, 20000);
+</script>
+</body>
+</html>

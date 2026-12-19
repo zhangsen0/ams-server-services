@@ -1,0 +1,255 @@
+{
+  "id": "db",
+  "name": "数据库",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "MySQL / MariaDB 管理：库表浏览、建库删库、用户与权限、导入导出、单条 SQL 执行；可管远端实例，也可一键装本机 MariaDB（对标宝塔「数据库」页）",
+  "capabilities": [
+    "库列表（大小、表数、字符集）、表结构概览",
+    "建库 / 删库（需输入库名确认）、建用户并授权",
+    {
+      "label": "导入导出",
+      "hint": "mysqldump 导出 .sql.gz、从服务器路径导入 .sql/.sql.gz"
+    },
+    {
+      "label": "单条 SQL 执行",
+      "hint": "默认关闭，开启后只允许单条、限时 20s、结果截断 200 行"
+    },
+    {
+      "label": "两种模式",
+      "hint": "remote 只管远端不装东西；local 一键 apt 安装 MariaDB"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "database"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/db.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "db",
+        "label": "数据库",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/db/run.sh",
+        "install",
+        "P_MODE={{mode}}",
+        "P_HOST={{host}}",
+        "P_PORT={{port}}",
+        "P_USER={{user}}",
+        "P_PASSWORD={{password}}",
+        "P_ALLOW_SQL={{allow_sql}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "mode",
+        "type": "select",
+        "label": "模式",
+        "default": "remote",
+        "options": [
+          {
+            "value": "remote",
+            "label": "连接已有实例（推荐）"
+          },
+          {
+            "value": "local",
+            "label": "在本机安装 MariaDB"
+          }
+        ]
+      },
+      {
+        "key": "host",
+        "type": "text",
+        "label": "主机",
+        "default": "127.0.0.1",
+        "hint": "local 模式可留空（走 socket）"
+      },
+      {
+        "key": "port",
+        "type": "number",
+        "label": "端口",
+        "default": 3306
+      },
+      {
+        "key": "user",
+        "type": "text",
+        "label": "用户名",
+        "default": "root"
+      },
+      {
+        "key": "password",
+        "type": "password",
+        "label": "密码",
+        "hint": "local 模式可留空（unix_socket 免密）"
+      },
+      {
+        "key": "allow_sql",
+        "type": "select",
+        "label": "允许执行任意 SQL",
+        "default": "0",
+        "options": [
+          {
+            "value": "0",
+            "label": "否（更安全）"
+          },
+          {
+            "value": "1",
+            "label": "是"
+          }
+        ]
+      }
+    ],
+    "hint": "密码保存在 /etc/ams/plugins/db.env（600），不会出现在命令行里。选「在本机安装」会 apt 装 mariadb-server，内存小的机器请先加 swap。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/db.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/db/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "actions": [],
+  "services": [],
+  "logs": [
+    {
+      "label": "MariaDB 错误日志",
+      "path": "/var/log/mysql/error.log"
+    }
+  ],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "status"
+      ],
+      "timeout": 25,
+      "desc": "连接状态、版本、连接数、数据目录占用"
+    },
+    "test": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "test"
+      ],
+      "timeout": 25,
+      "desc": "连接测试"
+    },
+    "dbs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "dbs"
+      ],
+      "timeout": 30,
+      "desc": "数据库列表（大小/表数）"
+    },
+    "db_create": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "db_create"
+      ],
+      "timeout": 35,
+      "desc": "新建数据库"
+    },
+    "db_drop": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "db_drop"
+      ],
+      "timeout": 70,
+      "desc": "删除数据库（需输入库名确认）"
+    },
+    "tables": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "tables"
+      ],
+      "timeout": 30,
+      "desc": "某库的表列表"
+    },
+    "users": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "users"
+      ],
+      "timeout": 25,
+      "desc": "数据库用户列表"
+    },
+    "user_create": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "user_create"
+      ],
+      "timeout": 45,
+      "desc": "新建用户并授权"
+    },
+    "user_drop": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "user_drop"
+      ],
+      "timeout": 35,
+      "desc": "删除用户（需输入 DELETE）"
+    },
+    "sql": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "sql"
+      ],
+      "timeout": 30,
+      "desc": "执行单条 SQL（默认关闭）"
+    },
+    "dump": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "dump"
+      ],
+      "timeout": 600,
+      "desc": "导出数据库为 .sql.gz"
+    },
+    "import": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "import"
+      ],
+      "timeout": 900,
+      "desc": "导入 SQL 文件（.sql/.sql.gz）"
+    },
+    "install_local": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/db/api.py",
+        "install_local"
+      ],
+      "timeout": 600,
+      "desc": "本机安装并启动 MariaDB"
+    }
+  }
+}

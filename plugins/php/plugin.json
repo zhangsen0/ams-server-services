@@ -1,0 +1,148 @@
+{
+  "id": "php",
+  "name": "PHP",
+  "version": "1.0.0",
+  "category": "runtime",
+  "description": "PHP-FPM 管理：多版本检测与安装、扩展安装、php.ini 关键项可视化调整、进程池概览、日志（对标宝塔「软件商店·PHP」与 LNMP）",
+  "capabilities": [
+    "多版本共存：扫描 /etc/php/*，每个版本独立状态与池",
+    {
+      "label": "配置可视化",
+      "hint": "memory_limit/upload_max_filesize 等 15 项白名单，写到 conf.d/99-ams.ini，不动系统 php.ini"
+    },
+    {
+      "label": "扩展安装",
+      "hint": "mbstring/redis/imagick 等 23 个白名单扩展，apt 安装后自动 reload"
+    },
+    "进程池概览与 php-fpm 启停"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "php",
+    "php-fpm"
+  ],
+  "probe": {
+    "dirs": [
+      "/etc/php"
+    ],
+    "files": [
+      "{{confdir}}/plugins/php.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "php",
+        "label": "PHP",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/php/run.sh",
+        "install"
+      ]
+    ],
+    "form": [],
+    "hint": "插件安装只写配置目录，不装任何包；到页面里点「安装 PHP」才会 apt 安装（默认 php-fpm + 9 个常用扩展，约 60MB 磁盘、常驻 30-60MB 内存）。"
+  },
+  "actions": [],
+  "services": [],
+  "logs": [
+    {
+      "label": "php-fpm 日志",
+      "path": "/var/log/php-fpm.log"
+    },
+    {
+      "label": "PHP 错误日志",
+      "path": "/var/log/php-fpm/error.log"
+    }
+  ],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "status"
+      ],
+      "timeout": 25,
+      "desc": "PHP 版本/池状态与可改的 ini 白名单"
+    },
+    "install": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "install"
+      ],
+      "timeout": 600,
+      "desc": "apt 安装 PHP-FPM 与常用扩展"
+    },
+    "ini_get": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "ini_get"
+      ],
+      "timeout": 20,
+      "desc": "读取 99-ams.ini 覆盖值与生效值"
+    },
+    "ini_set": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "ini_set"
+      ],
+      "timeout": 40,
+      "desc": "按白名单写 99-ams.ini 并 reload"
+    },
+    "ext_list": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "ext_list"
+      ],
+      "timeout": 25,
+      "desc": "已装/可用扩展"
+    },
+    "ext_install": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "ext_install"
+      ],
+      "timeout": 400,
+      "desc": "安装白名单扩展"
+    },
+    "fpm_control": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "fpm_control"
+      ],
+      "timeout": 90,
+      "desc": "start/stop/restart/reload php-fpm"
+    },
+    "pools": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "pools"
+      ],
+      "timeout": 20,
+      "desc": "进程池概览（user/pm.max_children 等）"
+    },
+    "logs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/php/api.py",
+        "logs"
+      ],
+      "timeout": 20,
+      "desc": "php-fpm 错误日志"
+    }
+  }
+}

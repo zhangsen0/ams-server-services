@@ -444,7 +444,75 @@ POST /api/plugin/api
 | `pkg_install <pkg...>` | apt 装包（dry-run 只打印） |
 | `public_ip` / `mem_used_pct` / `disk_used_pct` | 常用探测 |
 
-### 10.1 依赖从哪来
+### 10.1 Python 插件用 `_shared/ams_api.py`（1.16.0 起）
+
+带 UI 的插件后端统一是「读一个 JSON、吐一个 JSON」的小程序。别再手抄样板，直接 import：
+
+```python
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_shared"))
+from ams_api import Ams, AmsError       # noqa: E402
+
+a = Ams("demo")                          # prefix / conf_dir / log_dir / state_dir 自动解析
+
+def ep_status(payload):
+    return {"ok": True, "total": a.mem_total_mb(), "warn": a.mem_hint(512, "MariaDB")}
+
+def ep_cat(payload):
+    path = a.safe_path("/etc", payload.get("rel", ""), must_exist=True)   # 越界抛 AmsError
+    return {"ok": True, "text": a.read_text(path)}
+
+def ep_restart(payload):
+    a.need_root()
+    res = a.run([a.which("nginx") or "nginx", "-t"], timeout=10)          # 不拼 shell
+    return {"ok": res.ok, "code": res.code, "out": res.out, "err": res.err}
+
+if __name__ == "__main__":
+    sys.exit(a.main({"status": ep_status, "cat": ep_cat, "restart": ep_restart}))
+```
+
+`a.main(routes)` 的约定：`argv[1]` 是端点名，路由函数**接收 payload 参数**；
+`AmsError` → `{"error": ...}` 且退出码 1，其它异常也转成 error（不把 traceback 丢给前端）。
+
+| 分组 | 方法 |
+|---|---|
+| 入口 | `payload()`（stdin JSON，坏输入当 `{}`）、`ok()` / `fail(msg)` / `emit(obj)` / `main(routes)` |
+| 配置 | `env_all()` / `conf(key, default)` / `conf_int(key, default, lo, hi)` / `conf_bool(key, default)` |
+| 校验 | `need(cond, msg)` / `need_str(payload, key, maxlen, pattern)` / `need_name(value, label)` / `need_root()` |
+| 执行 | `run(cmd, input_text=None, timeout=30, cwd="/", env=None, check=False)` → `Proc(ok/out/err/code/first_line)`；`which(name)` / `have(name)` / `pkg_install([...])` |
+| 文件 | `safe_path(base, rel, must_exist)` / `read_text(path)` / `write_text(path, text, mode)` / `mkdir` / `tail` / `file_size` |
+| 状态 | `state_read/state_write(name, obj)`、`cached(key, ttl, producer)`、`pid_alive(pid)`、`svc_state(unit)` / `svc_ctl(unit, action)` |
+| 展示 | `human_bytes` / `human_secs` / `mask_value(key, value, reveal)` / `mem_hint(mb, what)`（只提示不拦截） |
+
+写插件时守住三条：**密码/Token 不进 argv**（临时 600 文件或 stdin）、**payload 只取白名单键**、
+**宿主命令一律 `run([...])`**。完整契约见 [插件架构](plugin-arch.md)。
+
+### 10.2 前端用 `_shared/ui/ams.js`（1.16.0 起）
+
+```html
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+// 全局名是 Ams，脚本加载时会自己 Ams.init()（插件 id 从 ?plugin= 或路径推断）
+Ams.api("list", {path: "/root"}).then(function (d) {
+  Ams.table(document.getElementById("box"), {
+    cols: [{key: "name", label: "名称"},
+           {key: "size", label: "大小", render: function (r) { return Ams.esc(Ams.bytes(r.size)); }}],
+    rows: d.items,
+    empty: "还没有数据"
+  });
+});
+Ams.confirm("删除站点?", {danger: true, needWord: "shop"})
+   .then(function (v) { if (v) Ams.api("remove", {name: "shop"}); });
+</script>
+```
+
+导出：`Ams.api(ep, payload)`（自带 CSRF、错误 toast）/ `post` / `uploadFile` / `downloadFile` / `csrf` /
+`Ams.table` / `form` / `formData` / `modal` / `confirm` / `closeModal` / `poll` / `busy` /
+`copy` / `pill` / `esc` / `toast` / `bytes` / `time` / `sleep` / `applyTheme`。
+分片上传下载的端点约定写在 `ams.js` 头部注释里。
+
+### 10.3 依赖从哪来
 
 插件需要的资源分三类，别混用：
 
@@ -548,7 +616,11 @@ bash tools/smoke.sh          # 改过 panel.py 必须跑
 | `plugins/hosts` | 幂等改写系统文件（标记段） |
 | `plugins/fail2ban-lite` | 定时任务 + Python `tick.py` + 封禁状态机 |
 | `plugins/cf-tunnel` | 下载二进制、systemd/nohup 双路径、密码型参数、外部 API 调用 |
-| `plugins/_template` | 可直接复制的骨架（`plugin.json` + `run.sh`） |
+| `plugins/_template` | 可直接复制的骨架（`plugin.json` + `run.sh` + `api.py` + `ui/index.html`） |
+| `plugins/site` | 完整带 UI 插件：真源 JSON + 渲染 → 校验 → 失败回滚 + 证书上传 |
+| `plugins/db` | 危险操作的写法：密码走临时 600 文件、SQL 走 stdin、超时与行数上限 |
+| `plugins/terminal` | 常驻小守护进程（unix socket）+ 瘦客户端，含 pidfile 与空闲回收 |
+| `plugins/store` | 文件系统安全：tar 成员校验、`realpath` 边界、原子安装、trash 回滚 |
 
 ## 8.2 隧道节点（ws/CDN 域名）
 

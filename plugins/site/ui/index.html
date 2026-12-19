@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>网站</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+.wrap{display:flex;gap:14px;align-items:flex-start}
+.wrap>.main{flex:1;min-width:0}
+.side{width:230px;flex:0 0 230px}
+@media (max-width:820px){.wrap{flex-direction:column}.side{width:100%;flex:1 1 auto}}
+.site-name{font-weight:600}
+.tag{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--muted);margin-left:6px}
+.ops{display:flex;flex-wrap:wrap;gap:5px}
+.hintbox{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--muted);margin-bottom:12px}
+.hintbox.warn{border-color:#f0c46b;background:rgba(240,196,107,.12);color:var(--text)}
+.sect{font-size:12px;color:var(--muted);font-weight:600;margin:14px 0 8px;padding-bottom:5px;border-bottom:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="main">
+    <div class="toolbar">
+      <button class="primary" id="add">新建站点</button>
+      <button id="refresh">刷新</button>
+      <button id="reload">重载 nginx</button>
+      <span class="grow"></span>
+      <span class="small muted" id="status"></span>
+    </div>
+    <div id="list" class="card"></div>
+  </div>
+  <div class="side card" id="side"></div>
+</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+Ams.init();
+var rows = [], NG = {}, PAYLOAD = {};
+
+function nginxLine() {
+  var el = document.getElementById("status");
+  if (!NG.installed) { el.innerHTML = Ams.pill("nginx 未安装", false); return; }
+  el.innerHTML = Ams.pill("nginx " + (NG.version || "").replace(/^nginx version: /, ""), true) + " " +
+    (NG.test_ok ? Ams.pill("配置正常", true) : Ams.pill("配置有错", false));
+}
+
+function renderSide() {
+  var box = document.getElementById("side");
+  var h = "<h3 style='margin-top:0'>环境</h3><div class='kv'>" +
+    "<b>vhost 目录</b><span class='mono small'>" + Ams.esc(NG.vhost_dir || "未找到") + "</span>" +
+    "<b>站点根</b><span class='mono small'>" + Ams.esc(NG.site_root || "-") + "</span>" +
+    "<b>站点数</b><span>" + rows.length + "</span></div>";
+  if (NG.warn) h += "<div class='hintbox warn' style='margin-top:10px'>" + Ams.esc(NG.warn) + "</div>";
+  if (!NG.installed) {
+    h += "<div class='hintbox' style='margin-top:10px'>这台机器还没装 nginx。装了之后所有站点功能才可用。<br>" +
+      "<button class='mini primary' id='inst-nginx' style='margin-top:8px'>安装 nginx</button></div>";
+  } else if (!NG.test_ok) {
+    h += "<div class='hintbox warn' style='margin-top:10px'>nginx 配置当前有错，保存站点会被拒绝：<pre class='small' style='margin-top:6px;max-height:160px'>" +
+      Ams.esc((NG.test_detail || "").slice(0, 800)) + "</pre></div>";
+  }
+  box.innerHTML = h;
+  var b = document.getElementById("inst-nginx");
+  if (b) b.addEventListener("click", function () {
+    Ams.busy(b, Ams.api("install_nginx").then(function (d) {
+      Ams.toast(d.detail || "已安装"); return load();
+    }));
+  });
+}
+
+function render() {
+  var cols = [
+    {k: "name", label: "站点", fmt: function (v, r) {
+      return "<span class='site-name'>" + Ams.esc(v) + "</span>" +
+        (r.enabled ? "" : Ams.pill("已停用", false)) +
+        (r.ssl ? "<span class='tag'>SSL</span>" : "");
+    }},
+    {k: "domains", label: "域名", fmt: function (v) {
+      return (v || []).map(function (d) { return "<span class='mono small'>" + Ams.esc(d) + "</span>"; }).join("<br>") || "-";
+    }},
+    {k: "type", label: "类型", fmt: function (v, r) {
+      var t = {php: "PHP", static: "静态", proxy: "反代", redirect: "跳转"}[v] || v;
+      if (r.target) t += " → " + Ams.esc(r.target);
+      if (v === "php" && r.php) t += " (PHP " + Ams.esc(r.php) + ")";
+      return "<span class='small'>" + t + "</span>";
+    }},
+    {k: "root", label: "根目录", cls: "mono small"},
+    {k: "listen", label: "端口", cls: "mono"},
+    {k: "_", label: "操作", fmt: function (_, r) {
+      var n = Ams.esc(r.name);
+      return "<div class='ops'>" +
+        "<button class='mini' data-op='edit' data-n='" + n + "'>设置</button>" +
+        "<button class='mini' data-op='ssl' data-n='" + n + "'>SSL</button>" +
+        "<button class='mini' data-op='logs' data-n='" + n + "'>日志</button>" +
+        "<button class='mini' data-op='" + (r.enabled ? "off" : "on") + "' data-n='" + n + "'>" +
+          (r.enabled ? "停用" : "启用") + "</button>" +
+        "<button class='mini danger' data-op='del' data-n='" + n + "'>删除</button></div>";
+    }}
+  ];
+  document.getElementById("list").innerHTML = Ams.table({cols: cols, rows: rows, empty: "还没有站点，点「新建站点」开始"});
+}
+
+function load() {
+  return Promise.all([Ams.api("list"), Ams.api("nginx")]).then(function (res) {
+    rows = res[0].items || [];
+    NG = res[1] || {};
+    nginxLine(); render(); renderSide();
+  });
+}
+
+/* ---------------------------------------------------------------- 新建/编辑 */
+function openEditor(site) {
+  site = site || {type: "php", listen: 80, index: "index.html index.htm index.php", rewrite: "none", gzip: true};
+  var isNew = !site.name;
+  var verOpts = [{value: "", label: "自动（最新已装的）"}];
+  return Ams.api("php_versions").then(function (d) {
+    (d.items || []).forEach(function (v) { verOpts.push({value: v.version, label: "PHP " + v.version}); });
+    var rwOpts = (NG.rewrites || []).map(function (r) { return {value: r.value, label: r.label}; });
+    rwOpts.push({value: "custom", label: "自定义规则"});
+    var body =
+      "<div class='sect'>基本</div>" +
+      Ams.form([
+        {k: "name", label: "站点名", required: true, value: site.name, placeholder: "blog",
+         hint: "小写字母/数字/下划线/减号，同时是配置文件名"},
+        {k: "domains", label: "域名", type: "textarea", value: (site.domains || []).join("\n"),
+         hint: "一行一个，不带 http://；可以是 IP 或域名"},
+        {k: "remark", label: "备注", value: site.remark}
+      ]) +
+      "<div class='sect'>站点类型</div>" +
+      Ams.form([
+        {k: "type", label: "类型", type: "select", value: site.type, options: [
+          {value: "php", label: "PHP 站点（fastcgi）"},
+          {value: "static", label: "静态站点 / 单页应用"},
+          {value: "proxy", label: "反向代理"},
+          {value: "redirect", label: "跳转"}
+        ]},
+        {k: "listen", label: "监听端口", type: "number", value: site.listen || 80,
+         hint: "SSL 开启后 443 由面板自动接管"},
+        {k: "root", label: "网站根目录", value: site.root, placeholder: "/www/wwwroot/blog"},
+        {k: "create_root", label: "目录不存在时自动创建", type: "checkbox", value: true},
+        {k: "index", label: "默认首页", value: site.index},
+        {k: "php", label: "PHP 版本", type: "select", value: site.php || "", options: verOpts}
+      ]) +
+      "<div class='sect'>后端目标（反代 / 跳转用）</div>" +
+      Ams.form([
+        {k: "proxy_target", label: "反代地址", value: (site.proxy || {}).target, placeholder: "http://127.0.0.1:8080"},
+        {k: "proxy_ws", label: "支持 WebSocket", type: "checkbox", value: (site.proxy || {}).ws},
+        {k: "redirect_target", label: "跳转地址", value: (site.redirect || {}).target, placeholder: "https://example.com"},
+        {k: "redirect_code", label: "跳转状态码", type: "select", value: String((site.redirect || {}).code || 301),
+         options: [{value: "301", label: "301 永久"}, {value: "302", label: "302 临时"}]}
+      ]) +
+      "<div class='sect'>伪静态</div>" +
+      Ams.form([
+        {k: "rewrite", label: "规则模板", type: "select", value: site.rewrite || "none", options: rwOpts},
+        {k: "rewrite_custom", label: "自定义规则", type: "textarea", value: site.rewrite_custom,
+         hint: "只填 location/rewrite 等 http 上下文指令，不允许 include"}
+      ]) +
+      "<div class='sect'>SSL</div>" +
+      Ams.form([
+        {k: "ssl_enabled", label: "启用 SSL", type: "checkbox", value: (site.ssl || {}).enabled},
+        {k: "ssl_cert", label: "证书路径", value: (site.ssl || {}).cert, placeholder: "/etc/ams/plugins/site-certs/blog/fullchain.pem",
+         hint: "也可以在「SSL」按钮里直接粘贴证书内容或一键申请"},
+        {k: "ssl_key", label: "私钥路径", value: (site.ssl || {}).key},
+        {k: "ssl_force", label: "强制 HTTPS", type: "checkbox", value: (site.ssl || {}).force},
+        {k: "ssl_hsts", label: "开启 HSTS", type: "checkbox", value: (site.ssl || {}).hsts}
+      ]) +
+      "<div class='sect'>高级</div>" +
+      Ams.form([
+        {k: "gzip", label: "开启 gzip 压缩", type: "checkbox", value: site.gzip !== false},
+        {k: "limit_rate", label: "限速 (KB/s，0 不限)", type: "number", value: site.limit_rate || 0},
+        {k: "deny_dirs", label: "禁止访问的目录", value: (site.deny_dirs || []).join(" "),
+         hint: "空格分隔，相对站点根目录，例如 data uploads"},
+        {k: "hotlink_enabled", label: "开启防盗链", type: "checkbox", value: (site.hotlink || {}).enabled},
+        {k: "hotlink_allow", label: "允许的来源域名", value: (site.hotlink || {}).allow,
+         placeholder: "example.com *.example.com"},
+        {k: "hotlink_ext", label: "防盗链文件类型", value: (site.hotlink || {}).ext}
+      ]);
+
+    Ams.modal({
+      title: isNew ? "新建站点" : "站点设置 · " + site.name,
+      body: body, wide: true,
+      buttons: [
+        {text: "取消"},
+        {text: isNew ? "创建" : "保存", cls: "primary", onClick: function (m) {
+          var d = Ams.formData(m);
+          var payload = {
+            name: d.name, domains: d.domains, type: d.type, listen: Number(d.listen || 80),
+            root: d.root, index: d.index, php: d.php, rewrite: d.rewrite, rewrite_custom: d.rewrite_custom,
+            proxy: {target: d.proxy_target, ws: d.proxy_ws},
+            redirect: {target: d.redirect_target, code: Number(d.redirect_code || 301)},
+            ssl: {enabled: d.ssl_enabled, cert: d.ssl_cert, key: d.ssl_key, force: d.ssl_force, hsts: d.ssl_hsts},
+            gzip: d.gzip, limit_rate: Number(d.limit_rate || 0),
+            hotlink: {enabled: d.hotlink_enabled, allow: d.hotlink_allow, ext: d.hotlink_ext},
+            deny_dirs: d.deny_dirs, remark: d.remark, create_root: d.create_root
+          };
+          return Ams.api("save", payload).then(function () {
+            Ams.closeModal(); Ams.toast("已保存并重载 nginx"); return load();
+          });
+        }}
+      ],
+      onOpen: function (m) {
+        var sel = m.querySelector("[data-k=type]");
+        function syncType() {
+          var t = sel.value;
+          m.querySelectorAll(".sect").forEach(function (s) {
+            if (s.textContent.indexOf("后端目标") === 0) {
+              var show = t === "proxy" || t === "redirect";
+              var n = s.nextElementSibling;
+              s.style.display = show ? "" : "none";
+              if (n) n.style.display = show ? "" : "none";
+            }
+            if (s.textContent.indexOf("伪静态") === 0) {
+              var showRw = t === "php";
+              var n2 = s.nextElementSibling;
+              s.style.display = showRw ? "" : "none";
+              if (n2) n2.style.display = showRw ? "" : "none";
+            }
+          });
+        }
+        sel.addEventListener("change", syncType);
+        syncType();
+      }
+    });
+  });
+}
+
+/* ---------------------------------------------------------------- SSL */
+function openSSL(name) {
+  Ams.api("get", {name: name}).then(function (s) {
+    var info = s.cert_info || {};
+    var body =
+      "<div class='kv'><b>当前状态</b><span>" + (s.ssl.enabled ? "已启用（" + Ams.esc(s.ssl.issuer || "自定义") + "）" : "未启用") + "</span>" +
+      (info.not_after ? "<b>到期</b><span>" + Ams.esc(info.not_after) + "</span>" : "") +
+      (info.issuer ? "<b>签发者</b><span class='small'>" + Ams.esc(info.issuer) + "</span>" : "") +
+      "</div><div class='sect'>方式一：一键申请 Let's Encrypt</div>" +
+      Ams.form([{k: "email", label: "邮箱", placeholder: "you@example.com", hint: "证书到期提醒用；需要 80 端口可从公网访问该域名"}]) +
+      "<div class='row'><button class='primary' id='le'>申请证书</button>" +
+      "<button id='le-inst'>先装 certbot</button><span class='grow'></span></div>" +
+      "<div class='sect'>方式二：粘贴已有证书</div>" +
+      Ams.form([
+        {k: "cert", label: "证书（fullchain）", type: "textarea", placeholder: "-----BEGIN CERTIFICATE-----"},
+        {k: "wpkey", label: "私钥", type: "textarea", placeholder: "-----BEGIN PRIVATE KEY-----"}
+      ]) +
+      "<div class='row'><button class='primary' id='up'>上传并启用</button></div>" +
+      (s.ssl.enabled ? "<div class='sect'>关闭</div><button class='danger' id='off'>关闭 SSL（回到 http）</button>" : "");
+    var m = Ams.modal({
+      title: "SSL · " + name, body: body, wide: true,
+      buttons: [{text: "关闭"}]
+    });
+    function done(p) { return Ams.api(p.ep, p.arg).then(function (d) { Ams.closeModal(); Ams.toast(p.msg); return load(); }); }
+    m.querySelector("#le").addEventListener("click", function () {
+      var d = Ams.formData(m);
+      Ams.busy(this, done({ep: "cert_le", arg: {name: name, email: d.email}, msg: "证书已申请并启用"}));
+    });
+    m.querySelector("#le-inst").addEventListener("click", function () {
+      Ams.busy(this, Ams.api("install_certbot").then(function () { Ams.toast("certbot 已安装"); }));
+    });
+    m.querySelector("#up").addEventListener("click", function () {
+      var d = Ams.formData(m);
+      Ams.busy(this, done({ep: "cert_upload", arg: {name: name, cert: d.cert, key: d.wpkey}, msg: "证书已上传并启用"}));
+    });
+    var off = m.querySelector("#off");
+    if (off) off.addEventListener("click", function () {
+      Ams.busy(this, done({ep: "cert_off", arg: {name: name}, msg: "已关闭 SSL"}));
+    });
+  });
+}
+
+/* ---------------------------------------------------------------- 日志 */
+function openLogs(name) {
+  var body = "<div class='row' style='margin-bottom:8px'>" +
+    "<select data-k='kind' style='width:auto'><option value='access'>访问日志</option><option value='error'>错误日志</option></select>" +
+    "<button class='mini' id='clr'>清空</button><span class='grow'></span><span class='small muted' id='lp'></span></div>" +
+    "<div class='log' id='ltext' style='min-height:220px'>加载中…</div>";
+  var m = Ams.modal({title: "日志 · " + name, body: body, wide: true, buttons: [{text: "关闭"}]});
+  var sel = m.querySelector("[data-k=kind]");
+  function loadLog() {
+    return Ams.api("logs", {name: name, kind: sel.value, lines: 400}).then(function (d) {
+      m.querySelector("#ltext").textContent = d.text || "（空）";
+      m.querySelector("#lp").textContent = d.path + " · " + Ams.bytes(d.size);
+    });
+  }
+  sel.addEventListener("change", loadLog);
+  m.querySelector("#clr").addEventListener("click", function () {
+    Ams.busy(this, Ams.api("log_clear", {name: name}).then(function () { Ams.toast("已清空"); return loadLog(); }));
+  });
+  loadLog();
+}
+
+/* ---------------------------------------------------------------- 事件 */
+document.getElementById("add").addEventListener("click", function () { openEditor(null); });
+document.getElementById("refresh").addEventListener("click", load);
+document.getElementById("reload").addEventListener("click", function () {
+  Ams.confirm({title: "重载 nginx", text: "先校验配置再重载，配置有错会拒绝执行。", onConfirm: function () {
+    return Ams.api("reload").then(function () { Ams.toast("已重载"); return load(); });
+  }});
+});
+
+document.addEventListener("click", function (e) {
+  var b = e.target.closest("[data-op]");
+  if (!b) return;
+  var op = b.getAttribute("data-op"), name = b.getAttribute("data-n");
+  if (op === "edit") {
+    Ams.api("get", {name: name}).then(function (s) { openEditor(s); });
+  } else if (op === "ssl") {
+    openSSL(name);
+  } else if (op === "logs") {
+    openLogs(name);
+  } else if (op === "on" || op === "off") {
+    Ams.busy(b, Ams.api("toggle", {name: name, enabled: op === "on"}).then(function () {
+      Ams.toast(op === "on" ? "已启用" : "已停用"); return load();
+    }));
+  } else if (op === "del") {
+    Ams.confirm({
+      title: "删除站点", danger: true, needWord: name,
+      text: "会删除站点配置并重载 nginx，站点目录默认保留。<br>输入站点名 <b>" + Ams.esc(name) + "</b> 确认。",
+      ok: "删除", onConfirm: function () {
+        return Ams.api("remove", {name: name, confirm: name}).then(function () {
+          Ams.toast("已删除"); return load();
+        });
+      }
+    });
+  }
+});
+
+Ams.poll(load, 15000);
+load();
+</script>
+</body>
+</html>

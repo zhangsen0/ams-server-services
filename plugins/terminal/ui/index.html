@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>终端</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+.termwrap{background:#0b0f14;border:1px solid #1e2a36;border-radius:10px;display:flex;flex-direction:column;height:calc(100vh - 150px);min-height:320px}
+#scr{flex:1;overflow:auto;margin:0;padding:10px 12px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;
+color:#d5e2ee;white-space:pre-wrap;word-break:break-all}
+#scr::-webkit-scrollbar{width:8px}#scr::-webkit-scrollbar-thumb{background:#2a3a4a;border-radius:4px}
+#inp{border:0;border-top:1px solid #1e2a36;background:#0b0f14;color:#d5e2ee;padding:9px 12px;
+font:13px ui-monospace,Menlo,Consolas,monospace;outline:none}
+.hintbox{border:1px solid #f0c46b;background:rgba(240,196,107,.12);border-radius:10px;padding:10px 12px;font-size:12.5px;margin-bottom:12px}
+.sbar{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.sbar .mono{font-size:12px}
+</style>
+</head>
+<body>
+<div id="top"></div>
+<div class="sbar" id="bar" style="display:none">
+  <span class="small muted" id="meta"></span>
+  <span class="grow"></span>
+  <button class="mini" id="k-ctrlc">Ctrl+C</button>
+  <button class="mini" id="k-tab">Tab</button>
+  <button class="mini" id="k-clear">清屏</button>
+  <button class="mini danger" id="btn-close">断开</button>
+</div>
+<div class="termwrap" id="tw" style="display:none">
+  <pre id="scr"></pre>
+  <input id="inp" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入命令后回车（↑↓ 历史由 shell 处理，这里只发字符）">
+</div>
+<div id="pane"></div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+Ams.init();
+var ST = {}, SID = 0, OFF = 0, TIMER = null, SCROLL = true;
+
+function status() { return Ams.api("status").then(function (d) { ST = d; top(); }, function (e) {
+  ST = {error: e.message}; top();
+}); }
+
+function top() {
+  var pill = ST.enabled ? Ams.pill("已启用", true) : Ams.pill("已关闭", false);
+  var dpill = ST.alive ? Ams.pill("daemon 运行中", true) : Ams.pill("daemon 未运行", false);
+  var h = "<div class='toolbar'>" + pill + dpill +
+    "<span class='small muted'>会话 " + (ST.sessions_total || 0) + "/" + (ST.max_sessions || 3) +
+    " · 空闲回收 " + Math.round((ST.idle || 1800) / 60) + " 分钟</span>" +
+    "<span class='grow'></span>" +
+    (ST.enabled ? "" : "<button class='primary' id='btn-enable'>去启用</button>") +
+    (ST.enabled && !ST.alive ? "<button class='primary' id='btn-start'>启动服务</button>" : "") +
+    (ST.alive ? "<button id='btn-open'>新会话</button><button id='btn-stop'>停止服务</button>" : "") +
+    "<button id='btn-refresh'>刷新</button></div>";
+  if (ST.warn) h += "<div class='hintbox'>" + Ams.esc(ST.warn) + "</div>";
+  if (ST.error) h += "<div class='hintbox'>" + Ams.esc(ST.error) + "</div>";
+  document.getElementById("top").innerHTML = h;
+  on("btn-enable", function () {
+    Ams.modal({title: "启用 Web 终端", body:
+      "<div class='hintbox'>开启后，任何能登录面板的人都能在这台机器上执行任意 root 命令。" +
+      "确定要开就点下面的按钮，用完记得关掉。</div>",
+      buttons: [{text: "取消"}, {text: "确认启用", cls: "danger", onClick: function () {
+        return Ams.api("start").then(function (r) {
+          Ams.closeModal(); Ams.toast(r.detail || "已启动"); return status();
+        });
+      }}]});
+  });
+  on("btn-start", function () { Ams.busy(this, Ams.api("start").then(function (r) { Ams.toast(r.detail); return status(); })); });
+  on("btn-stop", function () {
+    Ams.confirm({title: "停止终端服务", danger: true, text: "所有在线会话会被杀掉。", ok: "停止",
+      onConfirm: function () { return Ams.api("stop").then(function () { disconnect(); Ams.toast("已停止"); return status(); }); }});
+  });
+  on("btn-open", function (b) { Ams.busy(b, openSession()); });
+  on("btn-refresh", function () { status(); });
+}
+
+function on(id, fn) { var el = document.getElementById(id); if (el) el.addEventListener("click", fn); }
+
+function stripAnsi(s) {
+  return s
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")        // OSC（改标题等）
+    .replace(/\x1b[\[\(][0-9;?]*[a-zA-Z]/g, "")              // CSI / 字符集
+    .replace(/\x1b[=>NODEHM78]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "");
+}
+
+function append(text) {
+  var scr = document.getElementById("scr");
+  var atBottom = scr.scrollTop + scr.clientHeight >= scr.scrollHeight - 20;
+  scr.textContent += text;
+  if (scr.textContent.length > 200000) scr.textContent = scr.textContent.slice(-120000);
+  if (atBottom) scr.scrollTop = scr.scrollHeight;
+}
+
+function openSession() {
+  var cols = Math.max(60, Math.floor((document.getElementById("tw").clientWidth || 800) / 7.4));
+  return Ams.api("open", {rows: 30, cols: cols}).then(function (d) {
+    SID = d.id; OFF = 0;
+    document.getElementById("tw").style.display = "flex";
+    document.getElementById("bar").style.display = "flex";
+    document.getElementById("scr").textContent = "";
+    document.getElementById("meta").textContent = "会话 #" + SID + " · pid " + d.pid + " · " + d.shell + " · " + d.cols + "x" + d.rows;
+    document.getElementById("inp").focus();
+    if (!TIMER) TIMER = setInterval(poll, 400);
+  });
+}
+
+function poll() {
+  if (!SID || document.hidden) return;
+  Ams.api("read", {id: SID, off: OFF}).then(function (d) {
+    if (d.off !== undefined) OFF = d.off;
+    if (d.data) append(stripAnsi(d.data));
+    if (d.exited) {
+      append("\n[进程已退出]\n");
+      disconnect();
+      status();
+    }
+  }, function (e) {
+    append("\n[" + (e.message || "读取失败") + "]\n");
+    disconnect();
+  });
+}
+
+function disconnect() {
+  if (TIMER) { clearInterval(TIMER); TIMER = null; }
+  SID = 0; OFF = 0;
+  document.getElementById("tw").style.display = "none";
+  document.getElementById("bar").style.display = "none";
+}
+
+function send(data) {
+  if (!SID) return;
+  Ams.api("write", {id: SID, data: data}).then(function () { setTimeout(poll, 60); });
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+  on("btn-close", function () {
+    if (SID) Ams.api("close", {id: SID}).finally(function () { disconnect(); status(); });
+    else disconnect();
+  });
+  on("k-ctrlc", function () { send("\u0003"); });
+  on("k-tab", function () { send("\t"); });
+  on("k-clear", function () { document.getElementById("scr").textContent = ""; });
+  var inp = document.getElementById("inp");
+  inp.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); send(inp.value + "\n"); inp.value = ""; }
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault(); send(e.key === "ArrowUp" ? "\u001b[A" : "\u001b[B");
+    }
+    else if (e.key === "Escape") { e.preventDefault(); send("\u001b"); }
+    else if (e.ctrlKey && (e.key === "c" || e.key === "C")) { e.preventDefault(); send("\u0003"); }
+    else if (e.ctrlKey && (e.key === "d" || e.key === "D")) { e.preventDefault(); send("\u0004"); }
+    else if (e.ctrlKey && (e.key === "l" || e.key === "L")) { e.preventDefault(); send("\u000c"); }
+  });
+  status();
+});
+
+window.addEventListener("beforeunload", function () {
+  if (SID) { navigator.sendBeacon && true; Ams.api("close", {id: SID}); }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PHP</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.cards .card{padding:10px 12px}
+.cards .n{font-size:17px;font-weight:600;word-break:break-all}
+.cards .l{font-size:11px;color:var(--muted)}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.tabs button{border:0;background:none;padding:8px 12px;border-bottom:2px solid transparent;border-radius:0}
+.tabs button.on{border-bottom-color:var(--blue);color:var(--blue);font-weight:600}
+.hintbox{border:1px solid #f0c46b;background:rgba(240,196,107,.12);border-radius:10px;padding:10px 12px;font-size:12.5px;margin-bottom:12px}
+.exts{display:flex;flex-wrap:wrap;gap:6px}
+.chk{display:flex;align-items:center;gap:6px;font-size:12.5px;padding:4px 8px;border:1px solid var(--line);border-radius:8px}
+.chk input{margin:0}
+</style>
+</head>
+<body>
+<div id="top"></div>
+<div id="pane"></div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+Ams.init();
+var ST = {items: []}, VER = "", TAB = "ini", INI = {}, EXT = {}, POOLS = null;
+
+function cur() {
+  var list = ST.items || [];
+  for (var i = 0; i < list.length; i++) if (list[i].version === VER) return list[i];
+  return list[0] || null;
+}
+
+function top() {
+  var c = cur();
+  var opts = (ST.items || []).map(function (v) {
+    return "<option value='" + v.version + "'" + (c && v.version === c.version ? " selected" : "") + ">PHP " + v.version + "</option>";
+  }).join("");
+  var h = "<div class='toolbar'>";
+  if (opts) h += "<select id='ver' style='width:auto'>" + opts + "</select>";
+  if (c) {
+    h += Ams.pill("fpm " + (c.state || "unknown"), c.state === "active") +
+      "<button id='s-start'>启动</button><button id='s-restart'>重启</button><button id='s-reload'>reload</button>";
+  }
+  h += "<span class='grow'></span>" +
+    "<button class='primary' id='btn-install'>" + (c ? "安装其它版本" : "安装 PHP") + "</button>" +
+    "<button id='btn-refresh'>刷新</button></div>";
+  if (c) {
+    h += "<div class='cards'>" + card(c.version, "版本") + card(c.state || "unknown", "php-fpm") +
+      card(c.sock || "-", "监听") + card(c.unit || "-", "systemd 单元") + "</div>";
+  }
+  if (ST.warn) h += "<div class='hintbox'>" + Ams.esc(ST.warn) + "</div>";
+  if (!c) {
+    h += "<div class='hintbox'>本机没有 PHP。点右上「安装 PHP」会 apt 装 php-fpm + mysql/mbstring/curl/gd/xml/zip/bcmath/opcache（约 60MB 磁盘）。" +
+      "内存小的机器建议先加 swap 或临时把 pm.max_children 调小。</div>";
+  }
+  document.getElementById("top").innerHTML = h;
+  on("ver", "change", function () { VER = this.value; loadVer(); });
+  on("btn-install", "click", installPhp);
+  on("btn-refresh", "click", function () { load(); });
+  on("s-start", "click", function () { fpm("start"); });
+  on("s-reload", "click", function () { fpm("reload"); });
+  on("s-restart", "click", function () { fpm("restart"); });
+}
+
+function card(n, l) { return "<div class='card'><div class='n'>" + Ams.esc(n) + "</div><div class='l'>" + Ams.esc(l) + "</div></div>"; }
+function on(id, ev, fn) { var el = document.getElementById(id); if (el) el.addEventListener(ev, fn); }
+
+function tabs() {
+  return "<div class='tabs'>" +
+    ["ini|配置", "ext|扩展", "pool|进程池", "log|日志"].map(function (t) {
+      var p = t.split("|");
+      return "<button data-tab='" + p[0] + "' class='" + (TAB === p[0] ? "on" : "") + "'>" + p[1] + "</button>";
+    }).join("") + "</div>";
+}
+
+function render() {
+  var c = cur();
+  if (!c) { document.getElementById("pane").innerHTML = ""; return; }
+  document.getElementById("pane").innerHTML = tabs() + "<div id='body'>载入中…</div>";
+  if (TAB === "ini") paneIni(c); else if (TAB === "ext") paneExt(c);
+  else if (TAB === "pool") panePool(c); else paneLog(c);
+}
+
+function paneIni(c) {
+  Ams.api("ini_get", {version: c.version}).then(function (d) {
+    INI = d;
+    var form = (ST.ini_keys || []).map(function (k) {
+      var eff = (d.effective || {})[k.key];
+      var ov = (d.override || {})[k.key];
+      return {k: k.key, label: k.key, value: ov !== undefined ? ov : "", placeholder: eff || "",
+              hint: k.hint + "（当前生效：" + (eff || "未设置") + "）"};
+    });
+    document.getElementById("body").innerHTML =
+      "<div class='card'><div class='hintbox' style='border-color:var(--line);background:none'>" +
+      "只写 <span class='mono'>" + Ams.esc(d.path) + "</span>，不会改系统 php.ini；留空 = 沿用系统值。</div>" +
+      Ams.form(form, {}) +
+      "<div class='row'><button class='primary' id='ini-save'>保存并 reload</button>" +
+      "<span class='grow'></span><span class='small muted'>" + (d.exists ? "已有覆盖文件" : "还没有覆盖文件") + "</span></div></div>";
+    on("ini-save", "click", function () { saveIni(this); });
+  }, function (e) { document.getElementById("body").innerHTML = errBox(e); });
+}
+
+function saveIni(btn) {
+  var vals = {};
+  document.querySelectorAll("#body [data-k]").forEach(function (el) { vals[el.getAttribute("data-k")] = el.value; });
+  Ams.busy(btn, Ams.api("ini_set", {version: VER, values: vals}).then(function (d) {
+    Ams.toast("已保存" + (d.reloaded ? "并 reload" : "") + "（" + d.changed.length + " 项）");
+    paneIni(cur());
+  }));
+}
+
+function paneExt(c) {
+  Ams.api("ext_list", {version: c.version}).then(function (d) {
+    EXT = d;
+    var loaded = (d.loaded || []).map(function (e) { return "<span class='chk'>" + Ams.esc(e) + "</span>"; }).join("");
+    var todo = (d.allow_install || []).length
+      ? (d.allow_install || []).map(function (e) {
+          return "<option value='" + e + "'>" + e + "</option>";
+        }).join("")
+      : "<option value=''>（白名单里的都装了）</option>";
+    document.getElementById("body").innerHTML =
+      "<div class='card'><h3 style='margin-top:0'>已加载扩展（" + (d.loaded || []).length + "）</h3>" +
+      "<div class='exts'>" + (loaded || "<span class='muted small'>没有读取到</span>") + "</div>" +
+      "<h3>安装扩展</h3><div class='row'><select id='ext' style='width:auto;min-width:160px'>" + todo + "</select>" +
+      "<button class='primary' id='ext-go'>apt 安装</button></div>" +
+      "<div class='small muted' style='margin-top:8px'>走 apt install php" + c.version + "-&lt;扩展&gt;，装完自动 reload php-fpm。imagick/swoole 等编译量大，耗时较长。</div></div>";
+    on("ext-go", "click", function () {
+      var sel = document.getElementById("ext");
+      if (!sel.value) { Ams.toast("没有可装的扩展"); return; }
+      Ams.busy(this, Ams.api("ext_install", {version: VER, ext: sel.value}).then(function () {
+        Ams.toast("已安装 " + sel.value); paneExt(cur());
+      }));
+    });
+  }, function (e) { document.getElementById("body").innerHTML = errBox(e); });
+}
+
+function panePool(c) {
+  Ams.api("pools", {version: c.version}).then(function (d) {
+    var cols = [
+      {k: "name", label: "池", cls: "mono"},
+      {k: "user", label: "用户"},
+      {k: "listen", label: "监听", cls: "mono small"},
+      {k: "pm", label: "模式", cls: "small"},
+      {k: "max_children", label: "max_children", cls: "mono"},
+      {k: "max_requests", label: "max_requests", cls: "mono small"}
+    ];
+    document.getElementById("body").innerHTML = "<div class='card'>" +
+      Ams.table({cols: cols, rows: d.items, empty: "没有 pool 配置"}) +
+      "<div class='small muted' style='margin-top:8px'>目录：" + Ams.esc(d.pool_dir) + "。直接在文件里改，或用「文件」插件编辑后 reload。</div></div>";
+  }, function (e) { document.getElementById("body").innerHTML = errBox(e); });
+}
+
+function paneLog(c) {
+  Ams.api("logs", {version: c.version, lines: 300}).then(function (d) {
+    document.getElementById("body").innerHTML = "<div class='card'>" +
+      (d.path ? "<div class='small muted'>" + Ams.esc(d.path) + " · " + Ams.bytes(d.size) + "</div>" : "") +
+      "<div class='log' style='min-height:240px'>" + Ams.esc(d.text || d.detail || "（空）") + "</div></div>";
+  }, function (e) { document.getElementById("body").innerHTML = errBox(e); });
+}
+
+function errBox(e) { return "<div class='card'><div class='hintbox'>" + Ams.esc(e.message || e) + "</div></div>"; }
+
+function installPhp(btn) {
+  var body = Ams.form([{k: "version", label: "版本", placeholder: "留空 = 发行版默认（如 8.3）",
+    hint: "填 8.1 / 8.2 / 8.3 这样的版本号；多版本共存靠 apt 源，非官方源需先自行添加"}]);
+  Ams.modal({title: "安装 PHP", body: body,
+    buttons: [{text: "取消"}, {text: "开始安装", cls: "primary", onClick: function (m) {
+      var d = Ams.formData(m);
+      Ams.toast("开始安装，稍等…");
+      return Ams.api("install", {version: d.version}).then(function (r) {
+        Ams.closeModal(); Ams.toast(r.detail || "已安装"); return load();
+      });
+    }}]});
+}
+
+function fpm(action) {
+  Ams.confirm({title: "php-fpm " + action, text: "对 PHP " + VER + " 执行 systemctl " + action + "。",
+    ok: action, onConfirm: function () {
+      return Ams.api("fpm_control", {version: VER, action: action}).then(function (d) {
+        Ams.toast(d.unit + " → " + d.state); return load();
+      });
+    }});
+}
+
+function load() {
+  return Ams.api("status").then(function (d) {
+    ST = d;
+    if (!VER || !(d.items || []).some(function (v) { return v.version === VER; })) {
+      VER = (d.items && d.items[0]) ? d.items[0].version : "";
+    }
+    top(); render();
+  });
+}
+
+function loadVer() { top(); render(); }
+
+document.addEventListener("click", function (e) {
+  var b = e.target.closest("[data-tab]");
+  if (!b) return;
+  TAB = b.getAttribute("data-tab");
+  render();
+});
+
+load();
+</script>
+</body>
+</html>
