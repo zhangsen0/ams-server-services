@@ -23,10 +23,16 @@
 同时抽出公共后端 SDK `plugins/_shared/ams_api.py` 与前端组件 `plugins/_shared/ui/ams.js`，
 并把 `panel/panel.py` 从 2739 行拆成 4 个模块（剩 727 行）。
 
-**内存策略变了**：不再用 `need_mem` 硬拦安装，「装不下」改成安装确认框里的显式代价提示
+**1.17.0 起，宝塔那边已经没有「不做」的功能了**：新增六个功能插件——`ftp`（pure-ftpd 虚拟用户）、
+`projects`（Node/Python/Java/Go/静态/shell 托管）、`waf`（站点防护 + 防篡改 + 木马查杀）、
+`notify`（SMTP/Telegram/钉钉/企业微信/Webhook）、`redis`（指标/键/slowlog/配置/密码/按库清空）、
+`cloudbackup`（rclone 远端与备份任务）；`file` 增加**回收站**（删除默认可恢复）；
+面板增加**二步验证**（TOTP，RFC 6238，防重放 + 10 个恢复码）。
+
+**内存策略**：不再用 `need_mem` 硬拦安装，「装不下」改成安装确认框里的显式代价提示
 （装什么包 / 占多少磁盘 / 建议多少内存），装不装由你决定。详见 [宝塔功能对照](docs/baota-parity.md)。
 
-当前版本 **1.16.0**（以仓库根目录 `VERSION` 为准）。
+当前版本 **1.17.0**（以仓库根目录 `VERSION` 为准）。
 
 ---
 
@@ -153,7 +159,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-内置 30 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
+内置 36 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
 
 | 插件 | 说明 | 常驻 |
 |---|---|---|
@@ -187,6 +193,12 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 | `php` | **PHP 运行时**（自带 UI）：多版本探测/安装、PHP-FPM 启停、`99-ams.ini` 白名单改配置、扩展安装、进程池与日志 | 目标进程 |
 | `terminal` | **Web 终端**（自带 UI）：真 pty + `bash -l`，unix socket 0600，窗口 resize，3 会话 / 30 分钟空闲回收；**默认关闭** | 按需 |
 | `store` | **软件商店**（自带 UI）：10 个系统组件一键装 + 插件包上传/结构校验/安装/卸载（卸载进 trash 可恢复） | 无 |
+| `ftp` | **FTP 服务**（自带 UI）：pure-ftpd 虚拟用户、家目录锁定、带宽/磁盘配额、TLS 三档；默认控制端口 2121，密码走 stdin 不进 argv | 目标进程 |
+| `projects` | **项目托管**（自带 UI）：Node/Python/Java/Go/静态/shell 六类，运行时 apt 装，端口与启动命令托管，systemd（无 systemd 退化 nohup） | 目标进程 |
+| `waf` | **站点防护**（自带 UI）：IP 黑白名单/UA/URL/方法/CC/上传体积规则，`nginx -t` 失败回滚；文件防篡改（sha256 基线）、木马查杀 | 无 |
+| `notify` | **消息通知**（自带 UI）：SMTP(SSL/STARTTLS)、Telegram、钉钉(加签)、企业微信、Webhook；渠道 600、字段打码、历史 200 条 | 无 |
+| `redis` | **Redis 管理**（自带 UI）：INFO 指标、SCAN 分页、按类型读值、string 写值、slowlog、白名单改配置、改密码、按库清空 | 目标进程 |
+| `cloudbackup` | **云存储备份**（自带 UI）：rclone 9 类后端、远端浏览、copy/sync/move 任务与运行历史；`rclone.conf` 600；只做 copy/sync/move | 无 |
 
 清单关键字段：
 
@@ -198,7 +210,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 | `install` | 安装向导：`kind`（`deploy` / `easytier` / `cmd`）、`form` 表单、`sources` 允许的内核源、`preset` |
 | `settings` | 装后参数：`file` + `form` + `reload`，复用同一个表单渲染器 |
 | `requires` / `conflicts` | **安装前强校验**：缺依赖或冲突已装直接拒绝（按钮置灰 + 400） |
-| `capabilities` | 能力清单，安装确认框与卡片上直接展示 |
+| `capabilities` | 能力清单（`字符串` 或 `{label,hint}`），安装确认框与卡片上直接展示，**hint 里写代价** |
 | `actions` | `start` / `stop` / `restart` / `uninstall`（卸载需输入插件 ID 确认） |
 | `logs` | 面板可查看的日志路径 |
 | `stats` | 插件卡状态行（`cmd` 输出前 8 行） |
@@ -324,8 +336,13 @@ bash tools/smoke.sh
 # 4) 插件清单与脚本（数量、静态检查、status、install dry-run、env 读写）
 bash tools/test-plugins.sh
 
-# 5) 三个功能插件的后端接口（46 条断言；cron 用假 crontab，绝不碰真实 crontab）
+# 5) 基础功能插件的后端接口（file/cron/monitor；cron 用假 crontab，绝不碰真实 crontab）
 bash tools/test-plugins-api.sh
+
+# 5b) 其余功能插件的后端接口（全部对着 mock CLI / 临时目录）
+for t in docker site db php terminal store ftp projects waf notify redis cloudbackup file; do
+    bash tools/test-$t-api.sh
+done
 
 # 6) 插件自带 UI 端到端（/plugin-ui 路由、iframe 头、CSRF、1MB 大请求体）
 bash tools/test-plugin-ui.sh
@@ -337,7 +354,7 @@ bash tools/test-plugin-ui.sh
 `tools/smoke.sh` 覆盖：`/api/status|settings|sources|services|plugins|nodes|logs|job|relay*|plugin/logs`，
 以及内核源读写、600 权限、Token 写入/清除、非法默认源 / 非法协议 / 引号注入必须 400。
 
-`tools/test-plugins-api.sh` 覆盖 `file`（越界读写/目录穿越/受保护路径/分片上传乱序/打包解压到不存在目录）、
+`tools/test-plugins-api.sh` 覆盖 `file`（越界读写/目录穿越/受保护路径/分片上传乱序/打包解压到不存在目录/删除默认进回收站/permanent 直删不进）、
 `cron`（表达式与名称校验、命令换行拒绝、停用后从 crontab 移除且保留用户行、立即执行与日志、导出）、
 `monitor`（快照字段、采样落盘、历史读取、usage 参数校验）。
 
@@ -349,7 +366,7 @@ bash tools/test-plugin-ui.sh
 create 拒绝 privileged 与相对路径、exec 默认关闭、compose 只按 label 分组、连接异常有明确文案；
 `--live` 才额外对本机真实 socket 做只读冒烟。
 
-1.16.0 新增的测试（全部对着 mock 或临时目录，不碰宿主）：
+1.16.0 / 1.17.0 新增的测试（全部对着 mock 或临时目录，不碰宿主）：
 
 | 脚本 | 断言 | 覆盖 |
 |---|---|---|
@@ -358,9 +375,17 @@ create 拒绝 privileged 与相对路径、exec 默认关闭、compose 只按 la
 | `tools/test-php-api.sh` | 32 | 版本探测/`99-ams.ini` 白名单/扩展安装/fpm 控制/池与日志 |
 | `tools/test-store-api.sh` | 55 | 10 组件清单/恶意包五种（穿越、符号链接、双顶层、坏 id、缺 meta）/覆盖需 force+confirm/卸载进 trash/上传各色拒绝 |
 | `tools/test-terminal-api.sh` | 26 | 默认关闭拒绝/真 bash 输出/增量游标/resize/会话上限/超长输入拒绝/停服后自动拉起 |
+| `tools/test-ftp-api.sh` | 47 | 端口与 TLS 校验/用户名与家目录约束/密码走 stdin 不进 argv/配额/黑白名单/越界路径拒绝（mock `pure-pw`/`pure-ftpd`） |
+| `tools/test-projects-api.sh` | 52 | 六类运行时映射/端口与命令校验/`.env` 落盘前校验/启停与状态/systemd 缺失时退化 nohup/删除需确认 |
+| `tools/test-waf-api.sh` | 52 | 规则渲染（IP/UA/URL/方法/CC/体积）/非法值拒绝/`nginx -t` 失败回滚/防篡改基线/木马特征命中/**绝不写进 stream 块** |
+| `tools/test-notify-api.sh` | 44 | 五个渠道参数校验/钉钉 HMAC 加签/渠道 600/敏感字段打码与 `******` 保旧值/历史裁剪（mock webhook + 本地 SMTP） |
+| `tools/test-redis-api.sh` | 53 | INFO 解析/SCAN 分页/按类型读值/string 写值/slowlog/白名单改配置 + `CONFIG REWRITE`/改密码/按库 flush 确认（mock `redis-cli`，密码走 `REDISCLI_AUTH`） |
+| `tools/test-cloudbackup-api.sh` | 53 | 9 类后端必填校验/`rclone.conf` 600/密钥打码/远端浏览/任务跑取与历史/被引用远端拒删/只允许 copy-sync-move（mock `rclone`） |
+| `tools/test-file-api.sh` | 45 | 回收站全流程：移入/元数据/列表/恢复（原目录重建、同名跳过、overwrite 覆盖）/彻底删除需确认词/清空/条数与体积上限自动清理/`P_TRASH=no` 直删 |
 
-现状：`smoke.sh` 全通过、`test-plugins.sh` 30 个插件全通过、`test-docker-api.sh` 93 项、
-`test-plugins-api.sh` 46 项、`test-plugin-ui.sh` 46 项、`test-sources.sh` 17 项。
+现状（1.17.0）：`smoke.sh` 全通过（含 TOTP 端到端 17 条）、`test-plugins.sh` 36 个插件全通过、
+`test-docker-api.sh` 93 项、`test-plugins-api.sh`、`test-plugin-ui.sh` 46 项、`test-sources.sh` 17 项、
+`test-cli.sh` 全通过，以及上表 12 个功能插件后端测试共 **553 条断言全绿**。
 
 ---
 
@@ -424,6 +449,9 @@ ams uninstall --purge              # 再删 /opt/ams
 /etc/ams/panel.env           面板配置（600）
 /etc/ams/nodes.env           节点配置（600）
 /etc/ams/sources.env         内核源（600）
+/etc/ams/panel-totp.json     二步验证密钥与恢复码（600，启用后才有）
+/etc/ams/plugins/<id>.env    插件参数（600）
+/etc/ams/plugins/state/      插件状态（回收站、上传暂存、基线等）
 /etc/ams/easytier.env        中继配置（600，装了才有）
 /root/agsbx/                 argosbx 运行目录（配置、内核、订阅产物）
 /root/ams-panel.txt          面板地址与密码（600）
@@ -446,6 +474,7 @@ panel/plugins_host.py       插件宿主：扫描清单、渲染入口、转发�
 panel/core.py               基础层：路径/配置常量 + 工具函数
 panel/ui.py                 前端：登录页与单页应用（纯静态字符串）
 panel/relay.py              EasyTier 数据层：配置、TOML 映射、参数生成
+panel/totp.py               二步验证：RFC 6238 TOTP + 恢复码（纯 stdlib）
 plugins/<id>/plugin.json    插件清单
 extras/easytier/            中继控制：etctl / run-core.sh
 systemd/                    ams-panel.service、et.service
@@ -455,7 +484,11 @@ tools/test-cli.sh           CLI 命令树与错误路径
 tools/test-plugins.sh       插件清单与脚本自检
 tools/test-sources.sh       内核源单元测试
 tools/test-{site,db,php,store,terminal}-api.sh   1.16.0 功能插件测试
+tools/test-{ftp,projects,waf,notify,redis,cloudbackup,file}-api.sh   1.17.0 功能插件测试
 tools/mock-mysql.py         假 MySQL 客户端（db 插件测试用）
+tools/mock-redis-cli.py     假 redis-cli（redis 插件测试用）
+tools/mock-rclone.py        假 rclone（cloudbackup 插件测试用）
+tools/mock-webhook.py       本地 webhook / SMTP 收信端（notify 插件测试用）
 config/                     env 样例
 docs/                       protocols / panel / memory / easytier / plugins / sources
 ```

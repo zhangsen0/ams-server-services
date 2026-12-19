@@ -7,10 +7,19 @@ ID=file
 ENVF=$(env_file "$ID")
 
 do_status() {
-    local r
+    local r t td n
     r=$(env_get "$ENVF" P_ROOT /)
+    t=$(env_get "$ENVF" P_TRASH yes)
+    td=$(env_get "$ENVF" P_TRASH_DIR "")
     if [ -f "$ENVF" ]; then
         say "已安装：限制根目录=$r"
+        if [ "$t" = "yes" ]; then
+            say "回收站：开启（${td:-$CONF_DIR/plugins/state/file-trash}）"
+            n=$(ls -1 "${td:-$CONF_DIR/plugins/state/file-trash}" 2>/dev/null | wc -l)
+            say "回收站条目：${n:-0}"
+        else
+            say "回收站：关闭（删除即真删）"
+        fi
     else
         say "未安装：$ENVF 不存在"
     fi
@@ -28,7 +37,31 @@ do_install() {
     if ! is_dry && [ ! -d "$r" ]; then
         die "目录不存在：$r"
     fi
+    local t td
+    t=$(kv trash yes)
+    td=$(kv trash_dir "")
+    case "$t" in
+        yes|no) ;;
+        *) die "回收站开关只能是 yes / no：$t" ;;
+    esac
+    [ -z "$td" ] && td="$CONF_DIR/plugins/state/file-trash"
+    case "$td" in
+        /*) ;;
+        *) die "回收站目录必须是绝对路径：$td" ;;
+    esac
+    case "$r" in
+        /) ;;
+        *) case "$td" in "$r"/*) ;; *) die "回收站目录要放在限制根目录 $r 之内：$td" ;; esac ;;
+    esac
     env_save "$ENVF" P_ROOT "$r"
+    env_save "$ENVF" P_TRASH "$t"
+    env_save "$ENVF" P_TRASH_DIR "$td"
+    if [ "$t" = "yes" ]; then
+        is_dry || { mkdir -p "$td" && chmod 700 "$td"; }
+        say "回收站：$td（上限 200 条 / 2048MB，超了自动清最旧）"
+    else
+        warn "回收站已关闭：删除操作直接真删，不可恢复"
+    fi
     say "文件管理已就绪（根目录 $r）"
 }
 

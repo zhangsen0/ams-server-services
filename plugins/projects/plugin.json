@@ -1,0 +1,163 @@
+{
+  "id": "projects",
+  "name": "项目管理器",
+  "version": "1.0.0",
+  "category": "runtime",
+  "description": "Node / Python / Java / Go / 静态 / shell 项目托管：运行时按需 apt 安装、依赖安装、systemd（无则 nohup）守护、日志（对标宝塔项目管理器 + Supervisor）",
+  "capabilities": [
+    "六种项目类型，自动生成启动命令模板与独立环境变量文件（600）",
+    "运行时一键 apt 安装：Node.js+npm / Python3+venv+pip / JRE / Go",
+    "依赖安装：npm install、python venv + requirements.txt、go build",
+    "systemd 优先，无 systemd 自动退化 nohup + pidfile，同一套状态判断",
+    "日志查看/清空、端口占用列表、自动重启开关",
+    {
+      "label": "代价提示",
+      "hint": "项目命令以 root 运行（等同宝塔项目管理器）；Node ≈128MB、JVM ≈256MB 起，128M 小机建议只跑一个轻量进程"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "projects"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/projects"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "projects",
+        "label": "项目",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/projects/run.sh",
+        "install",
+        "P_LOG_LINES={{log_lines}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "log_lines",
+        "type": "number",
+        "label": "日志默认显示行数",
+        "default": 200,
+        "min": 20,
+        "max": 2000
+      }
+    ],
+    "hint": "不装任何运行时；在插件页按项目类型分别安装，用不到的不占磁盘。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/projects.env"
+  },
+  "actions": [],
+  "services": [],
+  "logs": [
+    {
+      "label": "项目日志目录",
+      "path": "/var/log/ams"
+    }
+  ],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "status"
+      ],
+      "timeout": 60,
+      "desc": "运行时与总览"
+    },
+    "list": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "list"
+      ],
+      "timeout": 60,
+      "desc": "项目列表"
+    },
+    "save": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "save"
+      ],
+      "timeout": 90,
+      "desc": "新建/修改项目"
+    },
+    "remove": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "remove"
+      ],
+      "timeout": 120,
+      "desc": "删除项目（需确认词）"
+    },
+    "svc": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "svc"
+      ],
+      "timeout": 150,
+      "desc": "启动/停止/重启"
+    },
+    "logs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "logs"
+      ],
+      "timeout": 30,
+      "desc": "项目日志"
+    },
+    "log_clear": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "log_clear"
+      ],
+      "timeout": 30,
+      "desc": "清空日志"
+    },
+    "runtime_install": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "runtime_install"
+      ],
+      "timeout": 1200,
+      "desc": "apt 安装运行时"
+    },
+    "deps": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "deps"
+      ],
+      "timeout": 1900,
+      "desc": "安装项目依赖"
+    },
+    "ports": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/projects/api.py",
+        "ports"
+      ],
+      "timeout": 30,
+      "desc": "监听端口"
+    }
+  }
+}

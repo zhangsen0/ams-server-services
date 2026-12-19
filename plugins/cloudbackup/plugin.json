@@ -1,0 +1,173 @@
+{
+  "id": "cloudbackup",
+  "name": "云存储备份",
+  "version": "1.0.0",
+  "category": "ops",
+  "description": "rclone 封装：S3/B2/WebDAV/SFTP/FTP/Drive 等远端管理、目录浏览、上传/下载/同步任务与运行历史（对标宝塔云存储备份）",
+  "capabilities": [
+    "远端管理：9 类后端（s3/b2/webdav/sftp/ftp/drive/onedrive/dropbox/s3_compatible），写 rclone.conf（600），密钥接口打码",
+    "目录浏览：rclone lsf 列目录/文件（带大小与时间）",
+    "任务：增量复制 / 同步 / 移动，方向可上传或下载，运行结果写 runs.jsonl",
+    "只做 copy/sync/move，不提供 delete/purge；sync 会删目标多余文件，UI 上单独标红",
+    "apt 一键装 rclone（约 30MB）",
+    {
+      "label": "定时说明",
+      "hint": "定时不在本插件里做：去「计划任务」插件跑 `ams plugin-api cloudbackup job_run '{\"name\":\"任务名\"}'`，避免两套调度打架"
+    },
+    {
+      "label": "风险提示",
+      "hint": "sync 是镜像语义（目标端多余文件会被删）；首次对生产桶请先用「增量复制」验证路径"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "cloudbackup"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/cloudbackup.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "cloudbackup",
+        "label": "云备份",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/cloudbackup/run.sh",
+        "install",
+        "P_INSTALL_RCLONE={{install_rclone}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "install_rclone",
+        "type": "select",
+        "label": "顺带 apt 安装 rclone",
+        "options": [
+          "no",
+          "yes"
+        ],
+        "default": "no"
+      }
+    ],
+    "hint": "rclone 约 30MB，走 apt 或官方脚本；不装也能先配好远端。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/cloudbackup.env"
+  },
+  "actions": [],
+  "services": [],
+  "logs": [],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "status"
+      ],
+      "timeout": 30,
+      "desc": "概览"
+    },
+    "remotes": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "remotes"
+      ],
+      "timeout": 30,
+      "desc": "远端列表（打码）"
+    },
+    "remote_save": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "remote_save"
+      ],
+      "timeout": 40,
+      "desc": "保存远端"
+    },
+    "remote_remove": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "remote_remove"
+      ],
+      "timeout": 40,
+      "desc": "删除远端（确认词）"
+    },
+    "ls": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "ls"
+      ],
+      "timeout": 90,
+      "desc": "浏览远端目录"
+    },
+    "jobs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "jobs"
+      ],
+      "timeout": 30,
+      "desc": "任务列表"
+    },
+    "job_save": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "job_save"
+      ],
+      "timeout": 40,
+      "desc": "保存任务"
+    },
+    "job_remove": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "job_remove"
+      ],
+      "timeout": 40,
+      "desc": "删除任务（确认词）"
+    },
+    "job_run": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "job_run"
+      ],
+      "timeout": 1800,
+      "desc": "立即执行任务"
+    },
+    "runs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "runs"
+      ],
+      "timeout": 30,
+      "desc": "运行历史"
+    },
+    "install_rclone": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/cloudbackup/api.py",
+        "install_rclone"
+      ],
+      "timeout": 600,
+      "desc": "apt 安装 rclone"
+    }
+  }
+}

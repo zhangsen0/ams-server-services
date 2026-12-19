@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>云存储备份</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .grow{flex:1}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+  h3{font-size:14px;margin:18px 0 8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>云存储备份</strong>
+    <span id="pill" class="pill">…</span>
+    <span class="grow"></span>
+    <button class="btn" id="btnRclone">安装 rclone</button>
+    <button class="btn primary" id="btnAddRemote">添加远端</button>
+  </div>
+  <div id="remotes"></div>
+
+  <div class="bar" style="margin-top:16px">
+    <h3 class="grow" style="margin:0">备份任务</h3>
+    <button class="btn primary" id="btnAddJob">新建任务</button>
+  </div>
+  <div id="jobs"></div>
+
+  <h3>最近运行</h3>
+  <div id="runs"></div>
+</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+var st = {remotes: [], jobs: []};
+var TYPE_PARAMS = {
+  s3: [["provider", "Provider（如 Other）"], ["access_key_id", "Access Key"], ["secret_access_key", "Secret Key"], ["endpoint", "Endpoint（可选）"]],
+  s3_compatible: [["endpoint", "Endpoint"], ["access_key_id", "Access Key"], ["secret_access_key", "Secret Key"]],
+  b2: [["account", "Account ID"], ["key", "Application Key"]],
+  webdav: [["url", "URL"], ["vendor", "Vendor（如 other）"], ["user", "用户名"], ["pass", "密码"]],
+  sftp: [["host", "主机"], ["user", "用户名"], ["pass", "密码"], ["port", "端口"]],
+  ftp: [["host", "主机"], ["user", "用户名"], ["pass", "密码"], ["port", "端口"]],
+  drive: [["token", "Token JSON（用 rclone config 生成）"]],
+  onedrive: [["token", "Token JSON（用 rclone config 生成）"]],
+  dropbox: [["token", "Token JSON（用 rclone config 生成）"]],
+};
+
+function load() {
+  Ams.api("status").then(function (d) {
+    var p = document.getElementById("pill");
+    p.textContent = d.installed ? (d.version || "rclone") : "未安装 rclone";
+    p.className = "pill " + (d.installed ? "ok" : "danger");
+    if (!d.installed) Ams.toast(d.warn);
+  });
+  Ams.api("remotes").then(function (d) {
+    st.remotes = d.rows || [];
+    Ams.table(document.getElementById("remotes"), {
+      cols: [
+        {key: "name", label: "远端", render: function (r) { return "<b>" + Ams.esc(r.name) + "</b>:"; }},
+        {key: "type", label: "类型"},
+        {key: "params", label: "参数", render: function (r) {
+          return "<span class='mono'>" + Ams.esc(Object.keys(r.params || {}).join(", ")) + "</span>"; }},
+        {key: "_", label: "操作", render: function (r) {
+          return "<button class='btn sm' data-browse='" + Ams.esc(r.name) + "'>浏览</button> " +
+                 "<button class='btn sm' data-edit='" + Ams.esc(r.name) + "'>改</button> " +
+                 "<button class='btn sm danger' data-del='" + Ams.esc(r.name) + "'>删</button>"; }},
+      ],
+      rows: st.remotes, empty: "还没有远端：点「添加远端」",
+    });
+  });
+  Ams.api("jobs").then(function (d) {
+    st.jobs = d.rows || [];
+    Ams.table(document.getElementById("jobs"), {
+      cols: [
+        {key: "name", label: "任务"},
+        {key: "mode", label: "方式", render: function (r) {
+          var l = (d.modes || {})[r.mode] || r.mode;
+          return r.mode === "sync" ? "<span class='pill danger'>" + Ams.esc(l) + "</span>" : Ams.esc(l); }},
+        {key: "local", label: "本地", render: function (r) { return "<span class='mono'>" + Ams.esc(r.local) + "</span>"; }},
+        {key: "remote", label: "远端", render: function (r) { return "<span class='mono'>" + Ams.esc(r.remote) + "</span>"; }},
+        {key: "_", label: "操作", render: function (r) {
+          return "<button class='btn sm' data-run='" + Ams.esc(r.name) + "'>执行</button> " +
+                 "<button class='btn sm danger' data-jdel='" + Ams.esc(r.name) + "'>删</button>"; }},
+      ],
+      rows: st.jobs, empty: "还没有任务",
+    });
+  });
+  Ams.api("runs").then(function (d) {
+    Ams.table(document.getElementById("runs"), {
+      cols: [
+        {key: "ts", label: "时间", render: function (r) { return "<span class='mono'>" + Ams.esc(r.ts) + "</span>"; }},
+        {key: "job", label: "任务"},
+        {key: "mode", label: "方式"},
+        {key: "ok", label: "结果", render: function (r) {
+          return r.ok ? "<span class='pill ok'>成功 " + r.secs + "s</span>"
+                      : "<span class='pill danger'>失败</span>"; }},
+        {key: "error", label: "错误", render: function (r) {
+          return "<span class='mono'>" + Ams.esc(String(r.error || "").slice(0, 160)) + "</span>"; }},
+      ],
+      rows: d.rows || [], empty: "还没跑过",
+    });
+  });
+}
+
+function remoteForm(row) {
+  var r = row || {type: "s3", params: {}};
+  var kinds = Object.keys(TYPE_PARAMS).map(function (k) {
+    return "<option value='" + k + "'" + (r.type === k ? " selected" : "") + ">" + k + "</option>";
+  }).join("");
+  var body = "<div class='field'><label>远端名</label><input id='rName' value='" + Ams.esc(r.name || "") + "'" + (row ? " disabled" : "") + " placeholder='mybucket'></div>" +
+    "<div class='field'><label>类型</label><select id='rType'" + (row ? " disabled" : "") + ">" + kinds + "</select></div>" +
+    "<div id='rDyn'></div>";
+  function dyn(kind) {
+    var ps = TYPE_PARAMS[kind] || [];
+    document.getElementById("rDyn").innerHTML = ps.map(function (p) {
+      var cur = (r.params || {})[p[0]] || "";
+      var masked = cur === "******";
+      return "<div class='field'><label>" + Ams.esc(p[1]) + "</label><input id='p_" + p[0] +
+        "' type='" + (/key|secret|pass|token/i.test(p[0]) ? "password" : "text") + "' value='" +
+        (masked ? "******" : Ams.esc(cur)) + "'></div>";
+    }).join("");
+  }
+  Ams.modal(row ? "修改远端" : "添加远端", body, {
+    ok: "保存",
+    onOk: function () {
+      var kind = document.getElementById("rType").value;
+      var params = {};
+      (TYPE_PARAMS[kind] || []).forEach(function (p) {
+        var el = document.getElementById("p_" + p[0]);
+        if (el && el.value !== "") params[p[0]] = el.value;
+      });
+      Ams.api("remote_save", {name: document.getElementById("rName").value, type: kind, params: params})
+        .then(function () { Ams.toast("已保存"); Ams.closeModal(); load(); });
+    }
+  });
+  dyn(r.type);
+  var sel = document.getElementById("rType");
+  if (sel && !row) sel.onchange = function () { dyn(this.value); };
+}
+
+document.getElementById("btnAddRemote").onclick = function () { remoteForm(null); };
+
+document.getElementById("remotes").addEventListener("click", function (ev) {
+  var t = ev.target;
+  if (t.dataset.edit) remoteForm(st.remotes.filter(function (x) { return x.name === t.dataset.edit; })[0]);
+  else if (t.dataset.browse) {
+    var name = t.dataset.browse;
+    var p = prompt("浏览路径（name:path）：", name + ":");
+    if (!p) return;
+    Ams.api("ls", {remote: p}).then(function (d) {
+      var html = (d.dirs || []).map(function (x) { return "<div class='mono'>📁 " + Ams.esc(x) + "/</div>"; }).join("") +
+        (d.files || []).map(function (x) { return "<div class='mono'>📄 " + Ams.esc(x.path) + " · " + Ams.esc(x.size) + "</div>"; }).join("");
+      Ams.modal(p, html || "<p>空目录</p>", {ok: "关闭", onOk: function () { Ams.closeModal(); }});
+    });
+  } else if (t.dataset.del) {
+    var n = t.dataset.del;
+    Ams.confirm("删除远端 " + n + "？", {danger: true, needWord: n}).then(function (ok) {
+      if (!ok) return;
+      Ams.api("remote_remove", {name: n, confirm: n}).then(function () { Ams.toast("已删除"); load(); });
+    });
+  }
+});
+
+document.getElementById("btnAddJob").onclick = function () {
+  var opts = st.remotes.map(function (r) { return r.name; }).join(", ") || "（先添加远端）";
+  var body = "<div class='field'><label>任务名</label><input id='jName'></div>" +
+    "<div class='field'><label>本地目录（绝对路径）</label><input id='jLocal' placeholder='/www/wwwroot/site'></div>" +
+    "<div class='field'><label>远端路径（如 " + Ams.esc(opts) + ":/backup/site）</label><input id='jRemote'></div>" +
+    "<div class='field'><label>方向</label><select id='jDir'><option value='upload'>本地上传到远端</option><option value='download'>远端下载到本地</option></select></div>" +
+    "<div class='field'><label>方式</label><select id='jMode'><option value='copy'>增量复制（不动目标多余文件）</option>" +
+    "<option value='sync'>同步（目标多余文件会被删）</option><option value='move'>移动</option></select></div>";
+  Ams.modal("新建备份任务", body, {
+    ok: "保存",
+    onOk: function () {
+      Ams.api("job_save", {
+        name: document.getElementById("jName").value,
+        local: document.getElementById("jLocal").value,
+        remote: document.getElementById("jRemote").value,
+        direction: document.getElementById("jDir").value,
+        mode: document.getElementById("jMode").value,
+      }).then(function () { Ams.toast("已保存"); Ams.closeModal(); load(); });
+    }
+  });
+};
+
+document.getElementById("jobs").addEventListener("click", function (ev) {
+  var t = ev.target;
+  if (t.dataset.run) {
+    var n = t.dataset.run;
+    Ams.confirm("立即执行任务 " + n + "？（大目录可能要几分钟）").then(function (ok) {
+      if (!ok) return;
+      Ams.busy(true);
+      Ams.api("job_run", {name: n}).then(function (d) { Ams.toast("完成，用时 " + d.secs + "s"); load(); })
+        .finally(function () { Ams.busy(false); });
+    });
+  } else if (t.dataset.jdel) {
+    var j = t.dataset.jdel;
+    Ams.confirm("删除任务 " + j + "？", {danger: true, needWord: j}).then(function (ok) {
+      if (!ok) return;
+      Ams.api("job_remove", {name: j, confirm: j}).then(function () { Ams.toast("已删除"); load(); });
+    });
+  }
+});
+
+document.getElementById("btnRclone").onclick = function () {
+  Ams.confirm("apt 安装 rclone（约 30MB）？").then(function (ok) {
+    if (!ok) return;
+    Ams.busy(true);
+    Ams.api("install_rclone", {}).then(function (d) { Ams.toast(d.msg || ("已装：" + d.path)); load(); })
+      .finally(function () { Ams.busy(false); });
+  });
+};
+
+load();
+</script>
+</body>
+</html>

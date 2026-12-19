@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目管理器</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .grow{flex:1}
+  .rt{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  .rt .chip{border:1px solid #e5e7eb;border-radius:8px;padding:6px 10px;font-size:12px;display:flex;gap:8px;align-items:center}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+  .logbox{background:#0b1020;color:#c9d1d9;padding:10px;border-radius:8px;max-height:340px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>项目管理器</strong>
+    <span id="pill" class="pill">…</span>
+    <span class="grow"></span>
+    <button class="btn primary" id="btnAdd">新建项目</button>
+  </div>
+  <div class="rt" id="runtimes"></div>
+  <div id="list"></div>
+</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+var state = {rows: [], status: {}};
+var KIND_LABEL = {node: "Node.js", python: "Python", java: "Java", go: "Go", static: "静态", shell: "自定义命令"};
+
+function loadStatus() {
+  Ams.api("status").then(function (d) {
+    state.status = d;
+    document.getElementById("pill").textContent = d.running + "/" + d.total + " 运行中 · " + d.mode;
+    document.getElementById("pill").className = "pill " + (d.running ? "ok" : "off");
+    var box = document.getElementById("runtimes");
+    box.innerHTML = Object.keys(d.runtimes).map(function (k) {
+      var r = d.runtimes[k];
+      return "<div class='chip'><b>" + Ams.esc(r.label) + "</b><span class='mono'>" +
+        (r.installed ? Ams.esc(r.version || "已安装") : "未安装") + "</span>" +
+        (r.installed ? "" : "<button class='btn sm' data-rt='" + k + "'>安装</button>") + "</div>";
+    }).join("");
+  }).catch(function () {});
+}
+
+function loadList() {
+  Ams.api("list").then(function (d) {
+    state.rows = d.rows || [];
+    Ams.table(document.getElementById("list"), {
+      cols: [
+        {key: "name", label: "项目", render: function (r) {
+          return "<b>" + Ams.esc(r.name) + "</b><br><span class='mono'>" + Ams.esc(r.id) + " · " + (KIND_LABEL[r.kind] || r.kind) + "</span>"; }},
+        {key: "cwd", label: "目录", render: function (r) { return "<span class='mono'>" + Ams.esc(r.cwd) + "</span>"; }},
+        {key: "port", label: "端口", render: function (r) { return r.port || "-"; }},
+        {key: "state", label: "状态", render: function (r) {
+          var on = r.state === "active" || r.state === "running";
+          return "<span class='pill " + (on ? "ok" : "off") + "'>" + (on ? "运行" : "停止") +
+            (r.pid ? " #" + r.pid : "") + "</span>"; }},
+        {key: "_", label: "操作", render: function (r) {
+          var on = r.state === "active" || r.state === "running";
+          return "<button class='btn sm' data-act='" + (on ? "stop" : "start") + "' data-id='" + Ams.esc(r.id) + "'>" + (on ? "停止" : "启动") + "</button> " +
+            "<button class='btn sm' data-log='" + Ams.esc(r.id) + "'>日志</button> " +
+            "<button class='btn sm' data-deps='" + Ams.esc(r.id) + "'>依赖</button> " +
+            "<button class='btn sm' data-edit='" + Ams.esc(r.id) + "'>改</button> " +
+            "<button class='btn sm danger' data-del='" + Ams.esc(r.id) + "'>删</button>";
+        }},
+      ],
+      rows: state.rows, empty: "还没有项目：点右上角「新建项目」",
+    });
+  });
+}
+
+function projForm(row) {
+  var r = row || {kind: "node", auto_restart: true, create_dir: true, env: ""};
+  var kinds = Object.keys(KIND_LABEL).map(function (k) {
+    return "<option value='" + k + "'" + (r.kind === k ? " selected" : "") + ">" + KIND_LABEL[k] + "</option>";
+  }).join("");
+  var body =
+    "<div class='field'><label>项目名</label><input id='fName' value='" + Ams.esc(r.name || "") + "'></div>" +
+    "<div class='field'><label>ID（留空自动生成）</label><input id='fId' value='" + Ams.esc(r.id || "") + "'" + (row ? " disabled" : "") + " placeholder='myapp'></div>" +
+    "<div class='field'><label>类型</label><select id='fKind'>" + kinds + "</select></div>" +
+    "<div class='field'><label>项目目录</label><input id='fCwd' value='" + Ams.esc(r.cwd || "") + "' placeholder='/www/wwwroot/app'></div>" +
+    "<div class='field'><label>启动命令</label><input id='fCmd' value='" + Ams.esc(r.cmd || "") + "' placeholder='留空用类型默认'></div>" +
+    "<div class='field'><label>端口（仅展示/占用检查）</label><input id='fPort' type='number' min='0' max='65535' value='" + (r.port || 0) + "'></div>" +
+    "<div class='field'><label>环境变量（每行 KEY=VALUE）</label><textarea id='fEnv' rows='4'>" + Ams.esc(r.env || "") + "</textarea></div>" +
+    "<div class='field'><label>备注</label><input id='fNote' value='" + Ams.esc(r.note || "") + "'></div>" +
+    "<label class='row'><input type='checkbox' id='fAuto'" + (r.auto_restart ? " checked" : "") + "> 崩溃自动重启</label>";
+  Ams.modal(row ? "修改项目" : "新建项目", body, {
+    ok: "保存",
+    onOk: function () {
+      var payload = {
+        id: (document.getElementById("fId").value || "").trim().toLowerCase(),
+        name: document.getElementById("fName").value,
+        kind: document.getElementById("fKind").value,
+        cwd: document.getElementById("fCwd").value,
+        cmd: document.getElementById("fCmd").value,
+        port: parseInt(document.getElementById("fPort").value || "0", 10),
+        env: document.getElementById("fEnv").value,
+        note: document.getElementById("fNote").value,
+        auto_restart: document.getElementById("fAuto").checked,
+      };
+      Ams.busy(true);
+      Ams.api("save", payload).then(function (d) {
+        Ams.toast(d.restarted ? "已保存并重启" : "已保存");
+        Ams.closeModal(); loadList(); loadStatus();
+      }).finally(function () { Ams.busy(false); });
+    }
+  });
+}
+
+function showLogs(id) {
+  Ams.api("logs", {id: id}).then(function (d) {
+    Ams.modal("日志 · " + id,
+      "<div class='mono' style='margin-bottom:6px'>" + Ams.esc(d.path) + "</div>" +
+      "<div class='logbox'>" + Ams.esc(d.text || "（空）") + "</div>", {ok: null});
+  });
+}
+
+document.body.addEventListener("click", function (ev) {
+  var t = ev.target;
+  if (t.dataset.rt) {
+    var rt = t.dataset.rt;
+    Ams.confirm("apt 安装 " + rt + " 运行时？（大包，注意磁盘）").then(function (ok) {
+      if (!ok) return;
+      Ams.busy(true);
+      Ams.api("runtime_install", {runtime: rt}).then(function (d) { Ams.toast(d.msg || "已安装"); loadStatus(); })
+        .finally(function () { Ams.busy(false); });
+    });
+  }
+});
+document.getElementById("btnAdd").onclick = function () { projForm(null); };
+document.getElementById("list").addEventListener("click", function (ev) {
+  var t = ev.target;
+  if (t.dataset.act) {
+    Ams.api("svc", {id: t.dataset.id, action: t.dataset.act}).then(function (d) {
+      Ams.toast(d.state === "active" ? "已启动" : "已停止"); loadList(); loadStatus();
+    });
+  } else if (t.dataset.log) {
+    showLogs(t.dataset.log);
+  } else if (t.dataset.edit) {
+    projForm(state.rows.filter(function (r) { return r.id === t.dataset.edit; })[0]);
+  } else if (t.dataset.deps) {
+    var id = t.dataset.deps;
+    Ams.confirm("在项目目录安装依赖？（npm install / venv+pip / go build）").then(function (ok) {
+      if (!ok) return;
+      Ams.busy(true);
+      Ams.api("deps", {id: id}).then(function (d) { Ams.toast("依赖已就绪"); showLogs(id); })
+        .finally(function () { Ams.busy(false); });
+    });
+  } else if (t.dataset.del) {
+    var pid = t.dataset.del;
+    Ams.confirm("删除项目 " + pid + "？（只删配置，不动代码目录）", {danger: true, needWord: pid}).then(function (ok) {
+      if (!ok) return;
+      Ams.api("remove", {id: pid, confirm: pid}).then(function () { Ams.toast("已删除"); loadList(); loadStatus(); });
+    });
+  }
+});
+
+loadStatus(); loadList();
+</script>
+</body>
+</html>

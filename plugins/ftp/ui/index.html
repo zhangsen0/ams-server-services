@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FTP</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .grow{flex:1}
+  .warnbox{border-left:3px solid #d97706;background:#fef3c7;color:#7c2d12;padding:8px 12px;border-radius:6px;margin-bottom:12px;font-size:13px}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>FTP 虚拟用户</strong>
+    <span id="pill" class="pill">…</span>
+    <span class="grow"></span>
+    <button class="btn" id="btnInstall">安装 pure-ftpd</button>
+    <button class="btn" id="btnRestart">重启服务</button>
+    <button class="btn primary" id="btnAdd">新建用户</button>
+  </div>
+  <div class="warnbox">FTP 是明文协议（凭据与数据都不加密）。仅内网/VPN 使用；公网请开强制 TLS，
+    或者直接用 sftp —— 宝塔的 FTP 也是同一个 pure-ftpd，这里功能对等。</div>
+  <div id="stat" class="kv"></div>
+  <div id="list"></div>
+</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+var state = {rows: [], dirs: []};
+
+function loadStat() {
+  Ams.api("status").then(function (d) {
+    document.getElementById("pill").textContent = d.installed ? (d.running ? "运行中" : "已安装·未运行") : "未安装";
+    document.getElementById("pill").className = "pill " + (d.running ? "ok" : d.installed ? "warn" : "off");
+    var pairs = [["控制端口", d.port], ["TLS", {0: "关闭", 1: "强制", 2: "机会式"}[d.tls]],
+                 ["用户", d.users_enabled + " 启用 / " + d.users_total + " 个"], ["家目录根", d.home_root]];
+    document.getElementById("stat").innerHTML = pairs.map(function (kv) {
+      return "<div><b>" + kv[0] + "</b></div><div class='mono'>" + Ams.esc(kv[1]) + "</div>";
+    }).join("");
+  }).catch(function () {});
+}
+
+function loadUsers() {
+  Ams.api("users").then(function (d) {
+    state.rows = d.rows || [];
+    Ams.table(document.getElementById("list"), {
+      cols: [
+        {key: "name", label: "用户名", render: function (r) { return "<b>" + Ams.esc(r.name) + "</b>"; }},
+        {key: "home", label: "家目录", render: function (r) { return "<span class='mono'>" + Ams.esc(r.home) + "</span>"; }},
+        {key: "quota_mb", label: "配额", render: function (r) { return r.quota_mb ? r.quota_mb + " MB" : "不限"; }},
+        {key: "enabled", label: "状态", render: function (r) { return r.enabled ? "启用" : "停用"; }},
+        {key: "note", label: "备注"},
+        {key: "_", label: "操作", render: function (r) {
+          return "<button class='btn sm' data-edit='" + Ams.esc(r.name) + "'>改</button> " +
+                 "<button class='btn sm danger' data-del='" + Ams.esc(r.name) + "'>删</button>";
+        }},
+      ],
+      rows: state.rows,
+      empty: "还没有 FTP 用户",
+    });
+  });
+}
+
+function userForm(row) {
+  var r = row || {enabled: true, quota_mb: 0};
+  var body =
+    "<div class='field'><label>用户名</label><input id='fName' value='" + Ams.esc(r.name || "") + "'" +
+      (row ? " disabled" : "") + " placeholder='小写字母数字'></div>" +
+    "<div class='field'><label>家目录</label><input id='fHome' list='dirOpts' value='" + Ams.esc(r.home || "") + "' placeholder='/www/wwwroot/site1'></div>" +
+    "<datalist id='dirOpts'>" + state.dirs.map(function (d) { return "<option value='" + Ams.esc(d) + "'>"; }).join("") + "</datalist>" +
+    "<div class='field'><label>密码" + (row ? "（留空不改）" : "") + "</label><input id='fPass' type='password' autocomplete='new-password'></div>" +
+    "<div class='field'><label>配额（MB，0=不限）</label><input id='fQuota' type='number' min='0' value='" + (r.quota_mb || 0) + "'></div>" +
+    "<div class='field'><label>备注</label><input id='fNote' value='" + Ams.esc(r.note || "") + "'></div>";
+  Ams.modal(row ? "修改 FTP 用户" : "新建 FTP 用户", body, {
+    ok: "保存",
+    onOk: function (m) {
+      var payload = {
+        name: (document.getElementById("fName").value || "").trim().toLowerCase(),
+        home: (document.getElementById("fHome").value || "").trim(),
+        password: document.getElementById("fPass").value,
+        quota_mb: parseInt(document.getElementById("fQuota").value || "0", 10),
+        note: document.getElementById("fNote").value,
+        enabled: true,
+      };
+      Ams.busy(true);
+      Ams.api("user_save", payload).then(function () {
+        Ams.toast("已保存"); Ams.closeModal(); loadUsers(); loadStat();
+      }).finally(function () { Ams.busy(false); });
+    }
+  });
+}
+
+document.getElementById("btnAdd").onclick = function () {
+  Ams.api("dirs").then(function (d) { state.dirs = d.dirs || []; userForm(null); })
+    .catch(function () { userForm(null); });
+};
+document.getElementById("btnInstall").onclick = function () {
+  Ams.confirm("apt 安装 pure-ftpd 并立即启动？").then(function (ok) {
+    if (!ok) return;
+    Ams.busy(true);
+    Ams.api("install").then(function (d) { Ams.toast(d.msg || "已安装"); loadStat(); })
+      .finally(function () { Ams.busy(false); });
+  });
+};
+document.getElementById("btnRestart").onclick = function () {
+  Ams.confirm("重启 pure-ftpd？在线传输会中断").then(function (ok) {
+    if (!ok) return;
+    Ams.api("svc", {action: "restart"}).then(function () { Ams.toast("已重启"); loadStat(); });
+  });
+};
+document.getElementById("list").addEventListener("click", function (ev) {
+  var t = ev.target;
+  if (t.dataset.edit) {
+    var row = state.rows.filter(function (r) { return r.name === t.dataset.edit; })[0];
+    Ams.api("dirs").then(function (d) { state.dirs = d.dirs || []; userForm(row); })
+      .catch(function () { userForm(row); });
+  } else if (t.dataset.del) {
+    var name = t.dataset.del;
+    Ams.confirm("删除 FTP 用户 " + name + "？（文件不会被删）", {danger: true, needWord: name}).then(function (ok) {
+      if (!ok) return;
+      Ams.api("user_remove", {name: name, confirm: name}).then(function () { Ams.toast("已删除"); loadUsers(); loadStat(); });
+    });
+  }
+});
+
+loadStat(); loadUsers();
+</script>
+</body>
+</html>

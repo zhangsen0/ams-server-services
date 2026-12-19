@@ -1,0 +1,150 @@
+{
+  "id": "waf",
+  "name": "网站防火墙",
+  "version": "1.0.0",
+  "category": "security",
+  "description": "按站点生成 nginx 规则：IP 黑白名单、UA/URL/方法黑名单、CC 限流、上传大小；另有文件防篡改（sha256 基线）与木马特征查杀（对标宝塔 Nginx 防火墙/防篡改/木马查杀）",
+  "capabilities": [
+    "IP 黑白名单（支持 CIDR，ipaddress 校验后才进配置）",
+    "UA / URL / 请求方法黑名单（只允许安全字符，防配置注入）",
+    "CC 限流（limit_req/limit_conn，自动探测 http 级 include 目录）",
+    "上传体积限制、停用站点 WAF、按站点独立开关",
+    "文件防篡改：sha256 基线 + 变更/新增/删除比对",
+    "木马查杀：10 类特征正则，扫 php/jsp/html/js",
+    {
+      "label": "边界说明",
+      "hint": "纯 nginx 配置级 WAF，没有 ngx_lua/规则库，挡得住扫描器和低级 CC，挡不住 cc 高级绕过；地区封禁需要 geoip2 模块（未内置）"
+    }
+  ],
+  "requires": [
+    "site"
+  ],
+  "conflicts": [],
+  "provides": [
+    "waf"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/waf.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "waf",
+        "label": "防火墙",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/waf/run.sh",
+        "install",
+        "P_NGINX_CONF={{nginx_conf}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "nginx_conf",
+        "type": "text",
+        "label": "nginx.conf 路径（留空自动探测）",
+        "default": ""
+      }
+    ],
+    "hint": "依赖 nginx 与 site 插件（规则片段由站点 vhost include）。装完到「防火墙」页按站点配置。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/waf.env"
+  },
+  "actions": [],
+  "services": [],
+  "logs": [],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "status"
+      ],
+      "timeout": 40,
+      "desc": "站点与规则概览"
+    },
+    "get": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "get"
+      ],
+      "timeout": 30,
+      "desc": "读取站点规则"
+    },
+    "save": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "save"
+      ],
+      "timeout": 40,
+      "desc": "保存规则（校验）"
+    },
+    "apply": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "apply"
+      ],
+      "timeout": 180,
+      "desc": "写片段 + nginx -t + reload"
+    },
+    "disable": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "disable"
+      ],
+      "timeout": 40,
+      "desc": "停用站点 WAF"
+    },
+    "logs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "logs"
+      ],
+      "timeout": 30,
+      "desc": "拦截记录"
+    },
+    "tamper_baseline": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "tamper_baseline"
+      ],
+      "timeout": 300,
+      "desc": "建立防篡改基线"
+    },
+    "tamper_check": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "tamper_check"
+      ],
+      "timeout": 300,
+      "desc": "比对基线"
+    },
+    "malware_scan": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/waf/api.py",
+        "malware_scan"
+      ],
+      "timeout": 600,
+      "desc": "木马特征扫描"
+    }
+  }
+}

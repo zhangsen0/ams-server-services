@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>通知渠道</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .grow{flex:1}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>通知渠道</strong>
+    <span id="pill" class="pill">…</span>
+    <span class="grow"></span>
+    <button class="btn primary" id="btnAdd">添加渠道</button>
+  </div>
+  <div id="list"></div>
+  <h3 style="margin:18px 0 8px;font-size:14px">最近发送</h3>
+  <div id="hist"></div>
+</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+var state = {rows: []};
+var KIND_LABEL = {smtp: "SMTP 邮件", telegram: "Telegram", dingtalk: "钉钉", wecom: "企业微信", webhook: "Webhook"};
+
+function loadStatus() {
+  Ams.api("status").then(function (d) {
+    document.getElementById("pill").textContent = d.enabled + "/" + d.total + " 启用";
+    document.getElementById("pill").className = "pill " + (d.enabled ? "ok" : "off");
+  }).catch(function () {});
+  Ams.api("history").then(function (d) {
+    Ams.table(document.getElementById("hist"), {
+      cols: [
+        {key: "ts", label: "时间", render: function (r) { return "<span class='mono'>" + Ams.esc(r.ts || "") + "</span>"; }},
+        {key: "channel", label: "渠道"},
+        {key: "title", label: "标题"},
+        {key: "ok", label: "结果", render: function (r) {
+          return r.ok ? "<span class='pill ok'>成功</span>" : "<span class='pill danger'>失败</span>"; }},
+        {key: "error", label: "原因", render: function (r) { return "<span class='mono'>" + Ams.esc(r.error || r.detail || "") + "</span>"; }},
+      ],
+      rows: d.rows || [], empty: "还没有发送记录",
+    });
+  });
+}
+
+function loadList() {
+  Ams.api("channels").then(function (d) {
+    state.rows = d.rows || [];
+    Ams.table(document.getElementById("list"), {
+      cols: [
+        {key: "name", label: "渠道", render: function (r) { return "<b>" + Ams.esc(r.name) + "</b>"; }},
+        {key: "type", label: "类型", render: function (r) { return KIND_LABEL[r.type] || Ams.esc(r.type); }},
+        {key: "target", label: "目标", render: function (r) {
+          var t = r.to || r.webhook || r.chat_id || r.host || "";
+          return "<span class='mono'>" + Ams.esc(String(t).slice(0, 48)) + "</span>"; }},
+        {key: "enabled", label: "状态", render: function (r) { return r.enabled ? "启用" : "停用"; }},
+        {key: "_", label: "操作", render: function (r) {
+          return "<button class='btn sm' data-test='" + Ams.esc(r.name) + "'>测试</button> " +
+                 "<button class='btn sm' data-edit='" + Ams.esc(r.name) + "'>改</button> " +
+                 "<button class='btn sm danger' data-del='" + Ams.esc(r.name) + "'>删</button>";
+        }},
+      ],
+      rows: state.rows, empty: "还没有渠道：点「添加渠道」",
+    });
+  });
+}
+
+function fieldsFor(kind, r) {
+  r = r || {};
+  var v = function (k) { return Ams.esc(r[k] === undefined ? "" : r[k]); };
+  if (kind === "smtp") {
+    return "<div class='field'><label>SMTP 服务器</label><input id='fHost' value='" + v("host") + "' placeholder='smtp.qq.com'></div>" +
+      "<div class='field'><label>端口</label><input id='fPort' type='number' value='" + (r.port || 465) + "'></div>" +
+      "<div class='field'><label>账号</label><input id='fUser' value='" + v("user") + "'></div>" +
+      "<div class='field'><label>密码/授权码（打码表示不改）</label><input id='fPassword' type='password' value='" + (r.password === "******" ? "******" : "") + "'></div>" +
+      "<div class='field'><label>发件地址</label><input id='fFrom' value='" + v("from") + "'></div>" +
+      "<div class='field'><label>收件地址（逗号分隔）</label><input id='fTo' value='" + v("to") + "'></div>" +
+      "<label class='row'><input type='checkbox' id='fSsl'" + (r.ssl !== false ? " checked" : "") + "> 使用 SSL（465）</label>";
+  }
+  if (kind === "telegram") {
+    return "<div class='field'><label>Bot Token</label><input id='fToken' value='" + (r.token === "******" ? "******" : v("token")) + "'></div>" +
+      "<div class='field'><label>chat_id</label><input id='fChat' value='" + v("chat_id") + "'></div>";
+  }
+  if (kind === "dingtalk") {
+    return "<div class='field'><label>Webhook</label><input id='fWebhook' value='" + (r.webhook === "******" ? "******" : v("webhook")) + "'></div>" +
+      "<div class='field'><label>加签 Secret（可选）</label><input id='fSecret' value='" + (r.secret === "******" ? "******" : v("secret")) + "'></div>";
+  }
+  if (kind === "wecom") {
+    return "<div class='field'><label>Webhook</label><input id='fWebhook' value='" + (r.webhook === "******" ? "******" : v("webhook")) + "'></div>";
+  }
+  return "<div class='field'><label>Webhook 地址</label><input id='fUrl' value='" + v("url") + "' placeholder='https://example.com/hook'></div>" +
+    "<div class='field'><label>Bearer Token（可选）</label><input id='fToken' value='" + (r.token === "******" ? "******" : v("token")) + "'></div>";
+}
+
+function chanForm(row) {
+  var r = row || {type: "smtp", enabled: true};
+  var kinds = Object.keys(KIND_LABEL).map(function (k) {
+    return "<option value='" + k + "'" + (r.type === k ? " selected" : "") + ">" + KIND_LABEL[k] + "</option>";
+  }).join("");
+  var body = "<div class='field'><label>渠道名</label><input id='fName' value='" + Ams.esc(r.name || "") + "'" + (row ? " disabled" : "") + "></div>" +
+    "<div class='field'><label>类型</label><select id='fType'" + (row ? " disabled" : "") + ">" + kinds + "</select></div>" +
+    "<div id='dyn'>" + fieldsFor(r.type, r) + "</div>";
+  Ams.modal(row ? "修改渠道" : "添加渠道", body, {
+    ok: "保存",
+    onOk: function () {
+      var kind = document.getElementById("fType").value;
+      var p = {name: document.getElementById("fName").value, type: r.type || kind, enabled: true};
+      var g = function (id) { var el = document.getElementById(id); return el ? el.value : undefined; };
+      if (kind === "smtp") {
+        p.host = g("fHost"); p.port = parseInt(g("fPort") || "465", 10); p.user = g("fUser");
+        p.password = g("fPassword"); p.from = g("fFrom"); p.to = g("fTo");
+        p.ssl = document.getElementById("fSsl").checked;
+      } else if (kind === "telegram") {
+        p.token = g("fToken"); p.chat_id = g("fChat");
+      } else if (kind === "dingtalk") {
+        p.webhook = g("fWebhook"); p.secret = g("fSecret");
+      } else if (kind === "wecom") {
+        p.webhook = g("fWebhook");
+      } else {
+        p.url = g("fUrl"); p.token = g("fToken");
+      }
+      Ams.api("save", p).then(function () { Ams.toast("已保存"); Ams.closeModal(); loadList(); loadStatus(); });
+    }
+  });
+  var sel = document.getElementById("fType");
+  if (sel && !row) {
+    sel.onchange = function () { document.getElementById("dyn").innerHTML = fieldsFor(this.value, {}); };
+  }
+}
+
+document.getElementById("btnAdd").onclick = function () { chanForm(null); };
+document.getElementById("list").addEventListener("click", function (ev) {
+  var t = ev.target;
+  if (t.dataset.edit) {
+    chanForm(state.rows.filter(function (r) { return r.name === t.dataset.edit; })[0]);
+  } else if (t.dataset.test) {
+    var name = t.dataset.test;
+    Ams.confirm("给渠道 " + name + " 发一条测试消息？（会真的发出去）").then(function (ok) {
+      if (!ok) return;
+      Ams.busy(true);
+      Ams.api("test", {name: name}).then(function (d) { Ams.toast(d.detail || "已发送"); loadStatus(); })
+        .finally(function () { Ams.busy(false); });
+    });
+  } else if (t.dataset.del) {
+    var n = t.dataset.del;
+    Ams.confirm("删除渠道 " + n + "？", {danger: true, needWord: n}).then(function (ok) {
+      if (!ok) return;
+      Ams.api("remove", {name: n, confirm: n}).then(function () { Ams.toast("已删除"); loadList(); loadStatus(); });
+    });
+  }
+});
+
+loadStatus(); loadList();
+</script>
+</body>
+</html>

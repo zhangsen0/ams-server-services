@@ -48,7 +48,8 @@ AMS_PLUGIN_ENV_DIR=$TMP/conf/plugins
 ET_ENV=$TMP/conf/easytier.env
 EOF
 
-AMS_PREFIX="$TMP/prefix" AMS_PANEL_ENV="$TMP/panel.env" python3 "$SRC/panel/panel.py" > "$TMP/panel.log" 2>&1 &
+AMS_PREFIX="$TMP/prefix" AMS_PANEL_ENV="$TMP/panel.env" AMS_TOTP_FILE="$TMP/panel-totp.json" \
+    python3 "$SRC/panel/panel.py" > "$TMP/panel.log" 2>&1 &
 PID=$!
 BASE="http://127.0.0.1:$PORT"
 for _ in $(seq 1 60); do
@@ -351,6 +352,71 @@ if [[ "$code" == "200" ]]; then
 else
     echo "FAIL TOML 解析接口（$code）：$(head -c 160 "$TMP/body")"; fail=1
 fi
+
+# ---- 二步验证（TOTP）端到端 ----
+totp_code() { python3 - "$TMP/panel-totp.json" "$1" <<'PY'
+import base64, hashlib, hmac, json, struct, sys, time
+path, delta = sys.argv[1], int(sys.argv[2] or 0)
+secret = json.load(open(path))["secret"]
+key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+step = int(time.time() // 30) + delta
+mac = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
+off = mac[-1] & 0x0F
+print(str((struct.unpack(">I", mac[off:off+4])[0] & 0x7FFFFFFF) % 1000000).zfill(6))
+PY
+}
+
+totp_state=$(api_get /api/totp | json "str(d.get('enabled'))+'|'+str(d.get('pending'))")
+[[ "$totp_state" == "False|False" ]] && echo "ok   TOTP 初始未启用" || { echo "FAIL TOTP 初始状态：$totp_state"; fail=1; }
+
+code=$(post_api /api/totp '{"action":"setup"}')
+if [[ "$code" == "200" ]] && [[ -f "$TMP/panel-totp.json" ]]; then
+    [[ "$(stat -c '%a' "$TMP/panel-totp.json")" == "600" ]] && echo "ok   TOTP 密钥文件 600" || { echo "FAIL TOTP 文件权限 $(stat -c '%a' "$TMP/panel-totp.json")"; fail=1; }
+    grep -q '"enabled": false' "$TMP/panel-totp.json" && echo "ok   setup 后仍是待确认" || { echo "FAIL setup 后直接启用了"; fail=1; }
+else
+    echo "FAIL TOTP setup（$code）$(head -c 160 "$TMP/body")"; fail=1
+fi
+pend=$(api_get /api/totp | json "str(d.get('pending'))+'|'+str(bool(d.get('secret')))")
+[[ "$pend" == "True|True" ]] && echo "ok   待确认时回显 secret 与 otpauth" || { echo "FAIL 待确认状态：$pend"; fail=1; }
+
+good=$(totp_code 0)
+code=$(post_api /api/totp "{\"action\":\"enable\",\"code\":\"000000\"}")
+[[ "$code" == "400" ]] && echo "ok   错误验证码被拒（400）" || { echo "FAIL 错误验证码未拒（$code）"; fail=1; }
+code=$(post_api /api/totp "{\"action\":\"enable\",\"code\":\"$good\"}")
+[[ "$code" == "200" ]] && echo "ok   正确验证码启用" || { echo "FAIL 启用失败（$code）$(head -c 160 "$TMP/body")"; fail=1; }
+on=$(api_get /api/totp | json "str(d.get('enabled'))+'|'+str('secret' in d)")
+[[ "$on" == "True|False" ]] && echo "ok   启用后不再回显 secret" || { echo "FAIL 启用后回显：$on"; fail=1; }
+
+# 登录页此时应出现验证码输入框
+curl -s -m 5 "$BASE/login" | grep -q 'name="otp"' && echo "ok   启用后登录页出现 OTP 输入框" || { echo "FAIL 登录页无 OTP 字段"; fail=1; }
+# 只给密码 → 401 且含提示
+code=$(curl -s -m 5 -o "$TMP/body" -w '%{http_code}' -d "password=$PASS" "$BASE/login")
+[[ "$code" == "401" ]] && grep -q "请输入二步验证码" "$TMP/body" && echo "ok   缺验证码被挡（401）" || { echo "FAIL 缺验证码未挡（$code）"; fail=1; }
+# 错误验证码 → 401
+code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -d "password=$PASS&otp=000000" "$BASE/login")
+[[ "$code" == "401" ]] && echo "ok   错误验证码被挡（401）" || { echo "FAIL 错误验证码未挡（$code）"; fail=1; }
+
+# 启用时已经消耗了当前时间步，登录必须用下一步的码（同时也验证了 ±1 步漂移容忍）
+good2=$(totp_code 1)
+JAR2="$TMP/cookies2"
+code=$(curl -s -m 5 -c "$JAR2" -o /dev/null -w '%{http_code}' -d "password=$PASS&otp=$good2" "$BASE/login")
+[[ "$code" == "303" ]] && echo "ok   密码 + 验证码登录成功" || { echo "FAIL 双因子登录（$code）"; fail=1; }
+api2=$(curl -s -m 8 -b "$JAR2" -o /dev/null -w '%{http_code}' "$BASE/api/status")
+[[ "$api2" == "200" ]] && echo "ok   双因子会话可用" || { echo "FAIL 双因子会话（$api2）"; fail=1; }
+# 同一个码重放必须失败
+code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -d "password=$PASS&otp=$good2" "$BASE/login")
+[[ "$code" == "401" ]] && echo "ok   同一验证码重放被拒（防重放）" || { echo "FAIL 重放未被拒（$code）"; fail=1; }
+
+# 恢复码：关掉二步验证
+rec=$(api_get /api/totp | json "d.get('recovery_left')")
+[[ "$rec" == "10" ]] && echo "ok   生成 10 个恢复码" || { echo "FAIL 恢复码数量：$rec"; fail=1; }
+code=$(post_api /api/totp '{"action":"disable","code":"000000"}')
+[[ "$code" == "400" ]] && echo "ok   关闭需要正确验证码" || { echo "FAIL 关闭未校验验证码（$code）"; fail=1; }
+next=$(totp_code 2)
+code=$(post_api /api/totp "{\"action\":\"disable\",\"code\":\"$next\"}")
+[[ "$code" == "200" ]] && [[ ! -f "$TMP/panel-totp.json" ]] && echo "ok   关闭后删除密钥文件" || { echo "FAIL 关闭失败（$code）"; fail=1; }
+code=$(curl -s -m 5 -c "$TMP/cookies3" -o /dev/null -w '%{http_code}' -d "password=$PASS" "$BASE/login")
+[[ "$code" == "303" ]] && echo "ok   关闭后单密码即可登录" || { echo "FAIL 关闭后登录（$code）"; fail=1; }
 
 if (( fail )); then
     echo "---- 面板日志 ----"; tail -20 "$TMP/panel.log"

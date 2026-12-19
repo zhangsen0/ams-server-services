@@ -22,6 +22,7 @@
   <button class="mini" id="touchBtn">新建文件</button>
   <button class="mini" id="packBtn">打包</button>
   <button class="mini" id="findBtn">搜索</button>
+  <button class="mini" id="trashBtn">回收站</button>
   <span class="grow"></span>
   <span class="small muted" id="selInfo">未选中</span>
   <button class="mini" id="unpackBtn" disabled>解压</button>
@@ -54,6 +55,30 @@
       <button class="mini" id="editorClose">关闭</button>
     </div>
     <textarea id="editor" spellcheck="false" style="flex:1"></textarea>
+  </div>
+</div>
+
+<div class="mask" id="trashMask">
+  <div class="dialog" style="width:min(980px,100%);max-height:86vh;display:flex;flex-direction:column">
+    <div class="row"><h3>回收站</h3><span class="grow"></span>
+      <span class="small muted" id="trashMeta"></span>
+      <button class="mini danger" id="trashClear">清空</button>
+      <button class="mini" id="trashClose">关闭</button>
+    </div>
+    <div class="small muted" id="trashHint" style="margin:6px 0 10px"></div>
+    <div style="flex:1;overflow:auto">
+      <table>
+        <thead><tr>
+          <th style="width:34px"><input type="checkbox" id="trashAll" style="width:auto"></th>
+          <th>原路径</th><th style="width:90px">大小</th><th style="width:150px">删除时间</th><th style="width:150px">操作</th>
+        </tr></thead>
+        <tbody id="trashRows"><tr><td colspan="5" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="row" style="margin-top:12px;justify-content:flex-end">
+      <button class="mini" id="trashRestore" disabled>恢复选中</button>
+      <button class="mini danger" id="trashPurge" disabled>彻底删除选中</button>
+    </div>
   </div>
 </div>
 

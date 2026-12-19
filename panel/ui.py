@@ -3,7 +3,7 @@
 """面板前端：登录页与单页应用的 HTML/CSS/JS。
 
 纯字符串常量，不含逻辑；由 panel.py 导入后在响应时做占位符替换：
-  LOGIN_HTML → __ERROR__
+  LOGIN_HTML → __ERROR__ / __OTP_FIELD__
   APP_HTML   → __CSRF__
 """
 
@@ -40,6 +40,7 @@ button:hover{background:#1d4ed8}
   __ERROR__
   <label for="password">登录密码</label>
   <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+  __OTP_FIELD__
   <button type="submit">登录</button>
   <div class="foot">默认用户 admin · 密码见 /root/ams-panel.txt</div>
 </form>
@@ -410,6 +411,11 @@ h3.sec{font-size:12px;color:var(--muted);margin:18px 0 8px;text-transform:upperc
     <div class="field"><label>原密码</label><input id="oldPass" type="password" autocomplete="current-password"></div>
     <div class="field"><label>新密码（至少 8 位）</label><input id="newPass" type="password" autocomplete="new-password"></div>
     <button class="primary" id="savePass">保存</button>
+  </div>
+  <div class="card">
+    <h3>二步验证（TOTP）</h3>
+    <p class="small muted">给登录加一道动态验证码。任何 TOTP 验证器都能用（Google Authenticator / 1Password / Aegis / 微软 Authenticator）。密钥存在 <code>/etc/ams/panel-totp.json</code>（600）。</p>
+    <div id="totpBody"><span class="small muted">读取中…</span></div>
   </div>
   <div class="card">
     <h3>订阅对外地址</h3>
@@ -1407,6 +1413,76 @@ async function loadRelayLogs(){
 $("#etLoadLog").onclick=loadRelayLogs;
 $("#etLogSrc").onchange=loadRelayLogs;
 $("#etLogLines").onchange=loadRelayLogs;
+
+// ---- 二步验证
+let totpState={};
+async function loadTotp(){
+  try{totpState=await api("/api/totp");}catch(e){$("#totpBody").innerHTML="<span class='small muted'>读取失败："+esc(e.message)+"</span>";return;}
+  renderTotp();
+}
+function totpRecoveryHtml(list){
+  if(!list||!list.length)return "";
+  return `<div class="field"><label>恢复码（只显示这一次，抄下来放离线）</label>
+    <pre class="mono" style="line-height:1.7">${list.map(esc).join("\n")}</pre></div>`;
+}
+function renderTotp(){
+  const st=totpState, box=$("#totpBody");
+  if(st.enabled){
+    box.innerHTML=`<p class="small">状态：<b style="color:var(--green)">已启用</b> · 剩余恢复码 ${st.recovery_left} 个</p>
+      <div class="field"><label>当前验证码（关闭或重置恢复码时需要）</label>
+      <input id="totpCode" inputmode="numeric" autocomplete="one-time-code" placeholder="000000"></div>
+      <button class="primary" id="totpRegen">重新生成恢复码</button>
+      <button id="totpOff">关闭二步验证</button>`;
+    $("#totpRegen").onclick=async()=>{
+      const code=$("#totpCode").value.trim();
+      if(!code){toast("先填当前验证码");return;}
+      try{const r=await api("/api/totp",{method:"POST",body:{action:"recovery",code}});
+        toast(r.message||"已生成");
+        box.insertAdjacentHTML("afterbegin",totpRecoveryHtml(r.recovery||[]));
+        totpState=r.state||totpState; $("#totpCode").value="";
+        setTimeout(renderTotp,0);
+      }catch(e){toast("失败："+e.message);}
+    };
+    $("#totpOff").onclick=async()=>{
+      const code=$("#totpCode").value.trim();
+      if(!confirm("关闭后登录只校验密码，确认？"))return;
+      try{const r=await api("/api/totp",{method:"POST",body:{action:"disable",code}});
+        toast(r.message||"已关闭"); totpState=r.state||{}; renderTotp();
+      }catch(e){toast("失败："+e.message);}
+    };
+    return;
+  }
+  if(st.pending){
+    box.innerHTML=`<p class="small">状态：<b style="color:var(--amber)">待确认</b>（还没生效）</p>
+      <div class="field"><label>密钥（手动输入）</label>
+      <input readonly value="${escAttr(st.secret||"")}" onclick="this.select()"></div>
+      <div class="field"><label>otpauth 链接（验证器里「导入」用）</label>
+      <input readonly value="${escAttr(st.uri||"")}" onclick="this.select()"></div>
+      <div class="field"><label>填一个验证器上当前的 6 位码来启用</label>
+      <input id="totpCode" inputmode="numeric" autocomplete="one-time-code" placeholder="000000"></div>
+      <button class="primary" id="totpOn">启用</button>
+      <button id="totpCancel">放弃</button>`;
+    $("#totpOn").onclick=async()=>{
+      const code=$("#totpCode").value.trim();
+      if(!code){toast("先填验证码");return;}
+      try{const r=await api("/api/totp",{method:"POST",body:{action:"enable",code}});
+        toast(r.message||"已启用"); totpState=r.state||{}; renderTotp();
+      }catch(e){toast("失败："+e.message);}
+    };
+    $("#totpCancel").onclick=()=>{ if(confirm("放弃这次配置？"))loadTotp(); };
+    return;
+  }
+  box.innerHTML=`<p class="small">状态：<b>未启用</b></p>
+    <button class="primary" id="totpSetup">生成密钥</button>`;
+  $("#totpSetup").onclick=async()=>{
+    try{const r=await api("/api/totp",{method:"POST",body:{action:"setup"}});
+      totpState=r.state||{}; renderTotp();
+      $("#totpBody").insertAdjacentHTML("beforeend",totpRecoveryHtml(r.recovery||[]));
+      toast(r.message||"密钥已生成");
+    }catch(e){toast("失败："+e.message);}
+  };
+}
+loadTotp();
 
 $("#savePass").onclick=async()=>{
   const old=$("#oldPass").value,neo=$("#newPass").value;

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>网站防火墙</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .grow{flex:1}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .card{border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:12px}
+  .card h3{margin:0 0 8px;font-size:14px}
+  textarea{width:100%;min-height:64px}
+  .hit{background:#fef2f2;border-left:3px solid #dc2626;padding:6px 10px;border-radius:6px;margin-bottom:6px;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>网站防火墙</strong>
+    <span id="pill" class="pill">…</span>
+    <span class="grow"></span>
+    <select id="siteSel"></select>
+    <button class="btn" id="btnApply">应用并 reload</button>
+    <button class="btn primary" id="btnSave">保存规则</button>
+  </div>
+
+  <div class="card">
+    <h3>访问控制</h3>
+    <div class="grid2">
+      <div class="field"><label>IP 黑名单（逗号/空格分隔，支持 CIDR）</label><textarea id="ipBlack"></textarea></div>
+      <div class="field"><label>IP 白名单（先放行）</label><textarea id="ipWhite"></textarea></div>
+      <div class="field"><label>UA 黑名单（正则片段，如 sqlmap|nikto）</label><textarea id="uaBlack"></textarea></div>
+      <div class="field"><label>URL 黑名单（如 union.*select|\.\./）</label><textarea id="urlBlack"></textarea></div>
+      <div class="field"><label>禁用请求方法（如 PUT,DELETE,TRACE）</label><input id="denyMethods"></div>
+      <div class="field"><label>上传体积上限 MB（0=不限）</label><input id="bodyLimit" type="number" min="0" value="0"></div>
+    </div>
+    <label class="row"><input type="checkbox" id="ccOn"> 开启 CC 限流</label>
+    <div class="grid2">
+      <div class="field"><label>限速 rate（次/秒）</label><input id="ccRate" type="number" min="1" max="1000" value="20"></div>
+      <div class="field"><label>burst 突发</label><input id="ccBurst" type="number" min="0" max="5000" value="40"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>文件防篡改（sha256 基线）</h3>
+    <div class="bar" style="margin-bottom:8px">
+      <input id="tamperRoot" placeholder="/www/wwwroot/site" class="grow">
+      <button class="btn" id="btnBaseline">建立基线</button>
+      <button class="btn" id="btnCheck">比对</button>
+    </div>
+    <div id="tamperOut" class="mono"></div>
+  </div>
+
+  <div class="card">
+    <h3>木马查杀</h3>
+    <div class="bar" style="margin-bottom:8px">
+      <input id="scanRoot" placeholder="/www/wwwroot/site" class="grow">
+      <button class="btn" id="btnScan">扫描</button>
+    </div>
+    <div id="scanOut"></div>
+  </div>
+</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+var cur = "";
+
+function fill(r) {
+  document.getElementById("ipBlack").value = r.ip_black || "";
+  document.getElementById("ipWhite").value = r.ip_white || "";
+  document.getElementById("uaBlack").value = r.ua_black || "";
+  document.getElementById("urlBlack").value = r.url_black || "";
+  document.getElementById("denyMethods").value = r.deny_methods || "";
+  document.getElementById("bodyLimit").value = r.body_limit_mb || 0;
+  document.getElementById("ccOn").checked = !!r.cc_on;
+  document.getElementById("ccRate").value = r.cc_rate || 20;
+  document.getElementById("ccBurst").value = r.cc_burst || 40;
+}
+
+function loadStatus() {
+  Ams.api("status").then(function (d) {
+    var sel = document.getElementById("siteSel");
+    sel.innerHTML = (d.sites || []).map(function (s) {
+      return "<option value='" + Ams.esc(s.name) + "'>" + Ams.esc(s.name) +
+        (s.applied ? " ✔" : "") + (s.cc ? " · CC" : "") + "</option>";
+    }).join("") || "<option value=''>（没有站点）</option>";
+    document.getElementById("pill").textContent = d.total + " 站点 · " + (d.nginx ? "nginx 就绪" : "无 nginx");
+    document.getElementById("pill").className = "pill " + (d.nginx ? "ok" : "warn");
+    if (!cur && d.sites && d.sites.length) { cur = d.sites[0].name; sel.value = cur; loadRules(); }
+  }).catch(function () {});
+}
+
+function loadRules() {
+  if (!cur) return;
+  Ams.api("get", {site: cur}).then(function (d) { fill(d.rules || {}); });
+}
+
+document.getElementById("siteSel").onchange = function () {
+  cur = this.value; loadRules();
+};
+
+document.getElementById("btnSave").onclick = function () {
+  if (!cur) return;
+  Ams.api("save", {
+    site: cur,
+    ip_black: document.getElementById("ipBlack").value,
+    ip_white: document.getElementById("ipWhite").value,
+    ua_black: document.getElementById("uaBlack").value,
+    url_black: document.getElementById("urlBlack").value,
+    deny_methods: document.getElementById("denyMethods").value,
+    body_limit_mb: parseInt(document.getElementById("bodyLimit").value || "0", 10),
+    cc_on: document.getElementById("ccOn").checked,
+    cc_rate: parseInt(document.getElementById("ccRate").value || "20", 10),
+    cc_burst: parseInt(document.getElementById("ccBurst").value || "40", 10),
+  }).then(function (d) { Ams.toast("已保存"); loadStatus(); });
+};
+
+document.getElementById("btnApply").onclick = function () {
+  Ams.confirm("写入 nginx 片段并 reload？（会先跑 nginx -t，不通过就不重载）").then(function (ok) {
+    if (!ok) return;
+    Ams.busy(true);
+    Ams.api("apply", {}).then(function (d) {
+      Ams.toast("已应用到 " + (d.applied || []).length + " 个站点");
+      (d.warns || []).forEach(function (w) { Ams.toast(w); });
+      loadStatus();
+    }).finally(function () { Ams.busy(false); });
+  });
+};
+
+document.getElementById("btnBaseline").onclick = function () {
+  var root = document.getElementById("tamperRoot").value;
+  Ams.busy(true);
+  Ams.api("tamper_baseline", {site: cur, root: root}).then(function (d) {
+    Ams.toast("基线已建立：" + d.files + " 个文件");
+    document.getElementById("tamperOut").textContent = "基线：" + d.files + " 个文件 @ " + d.root;
+  }).finally(function () { Ams.busy(false); });
+};
+
+document.getElementById("btnCheck").onclick = function () {
+  Ams.api("tamper_check", {site: cur}).then(function (d) {
+    var out = "基线时间 " + d.baseline + " · 变更 " + d.counts.changed + " / 新增 " +
+      d.counts.added + " / 删除 " + d.counts.removed;
+    ["changed", "added", "removed"].forEach(function (k) {
+      (d[k] || []).slice(0, 30).forEach(function (f) { out += "\n" + k + ": " + f; });
+    });
+    document.getElementById("tamperOut").textContent = out;
+  });
+};
+
+document.getElementById("btnScan").onclick = function () {
+  var root = document.getElementById("scanRoot").value;
+  Ams.busy(true);
+  Ams.api("malware_scan", {root: root}).then(function (d) {
+    var box = document.getElementById("scanOut");
+    if (!d.hits.length) { box.innerHTML = "<div class='pill ok'>扫了 " + d.scanned + " 个文件，没命中特征</div>"; return; }
+    box.innerHTML = d.hits.map(function (h) {
+      return "<div class='hit'><b>" + Ams.esc(h.sig) + "</b> " + Ams.esc(h.file) + ":" + h.line +
+        "<br><span class='mono'>" + Ams.esc(h.snippet) + "</span></div>";
+    }).join("");
+  }).finally(function () { Ams.busy(false); });
+};
+
+loadStatus();
+</script>
+</body>
+</html>

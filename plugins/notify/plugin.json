@@ -1,0 +1,139 @@
+{
+  "id": "notify",
+  "name": "通知渠道",
+  "version": "1.0.0",
+  "category": "ops",
+  "description": "SMTP / Telegram / 钉钉(加签) / 企业微信 / 通用 Webhook 渠道，支持测试发送、发送历史，供 healthcheck/backup 等插件复用（对标宝塔消息通道）",
+  "capabilities": [
+    "五种渠道：SMTP（SSL/STARTTLS）、Telegram Bot、钉钉加签、企业微信群机器人、通用 Webhook",
+    "凭据存 600 文件，接口返回一律打码（******），改配置时回传打码值表示不改",
+    "测试发送 + 最近 200 条发送历史（含失败原因）",
+    "send 端点给其他插件复用（单渠道或全部启用渠道）",
+    {
+      "label": "风险提示",
+      "hint": "发信是对外动作：配置错收件人、频繁测试会触发邮箱风控；SMTP 密码建议用授权码而不是主密码"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "notify"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/notify.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "notify",
+        "label": "通知",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/notify/run.sh",
+        "install",
+        "P_TIMEOUT={{timeout}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "timeout",
+        "type": "number",
+        "label": "请求超时（秒）",
+        "default": 10,
+        "min": 3,
+        "max": 60
+      }
+    ],
+    "hint": "纯标准库实现，不装任何依赖；装完到「通知」页添加渠道并点「发送测试」。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/notify.env"
+  },
+  "actions": [],
+  "services": [],
+  "logs": [],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "status"
+      ],
+      "timeout": 30,
+      "desc": "渠道概览"
+    },
+    "channels": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "channels"
+      ],
+      "timeout": 30,
+      "desc": "渠道列表（打码）"
+    },
+    "save": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "save"
+      ],
+      "timeout": 40,
+      "desc": "新增/修改渠道"
+    },
+    "remove": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "remove"
+      ],
+      "timeout": 40,
+      "desc": "删除渠道（需确认词）"
+    },
+    "test": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "test"
+      ],
+      "timeout": 90,
+      "desc": "发送测试消息"
+    },
+    "send": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "send"
+      ],
+      "timeout": 120,
+      "desc": "发送通知（供其他插件调用）"
+    },
+    "history": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "history"
+      ],
+      "timeout": 30,
+      "desc": "发送历史"
+    },
+    "clear_history": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/notify/api.py",
+        "clear_history"
+      ],
+      "timeout": 30,
+      "desc": "清空历史"
+    }
+  }
+}

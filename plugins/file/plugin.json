@@ -6,63 +6,319 @@
   "description": "浏览、编辑、上传下载、打包解压、权限管理（对标宝塔「文件」页）",
   "capabilities": [
     "目录浏览与面包屑跳转",
-    {"label": "在线编辑", "hint": "文本文件直接改并保存，二进制只读预览"},
-    {"label": "上传下载", "hint": "分片传输，适配面板 1MB 请求体上限"},
+    {
+      "label": "在线编辑",
+      "hint": "文本文件直接改并保存，二进制只读预览"
+    },
+    {
+      "label": "上传下载",
+      "hint": "分片传输，适配面板 1MB 请求体上限"
+    },
     "打包 / 解压（tar.gz / zip）",
     "权限与所有权查看、chmod 修改",
-    "按名称递归搜索"
+    "按名称递归搜索",
+    {
+      "label": "回收站",
+      "hint": "删除先进回收站（同分区 rename，不占额外空间），可恢复 / 彻底删除 / 清空；P_TRASH=no 则直接真删"
+    }
   ],
   "requires": [],
   "conflicts": [],
-  "provides": ["file-manager"],
-  "probe": {"files": ["{{confdir}}/plugins/file.env"]},
+  "provides": [
+    "file-manager"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/file.env"
+    ]
+  },
   "panel": {
     "tabs": [
-      {"id": "file", "label": "文件", "ui": "ui/index.html"}
+      {
+        "id": "file",
+        "label": "文件",
+        "ui": "ui/index.html"
+      }
     ]
   },
   "api": {
-    "roots": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "roots"], "timeout": 15,
-              "desc": "允许访问的根目录列表"},
-    "list": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "list"], "timeout": 20},
-    "stat": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "stat"], "timeout": 15},
-    "read": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "read"], "timeout": 20},
-    "write": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "write"], "timeout": 30},
-    "mkdir": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "mkdir"], "timeout": 15},
-    "touch": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "touch"], "timeout": 15},
-    "rename": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "rename"], "timeout": 15},
-    "copy": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "copy"], "timeout": 60},
-    "chmod": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "chmod"], "timeout": 15},
-    "delete": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "delete"], "timeout": 30},
-    "compress": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "compress"], "timeout": 120},
-    "extract": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "extract"], "timeout": 120},
-    "search": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "search"], "timeout": 30},
-    "usage": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "usage"], "timeout": 30},
-    "upload_begin": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "upload_begin"], "timeout": 20},
-    "upload_chunk": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "upload_chunk"], "timeout": 30},
-    "upload_end": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "upload_end"], "timeout": 30},
-    "download_chunk": {"cmd": ["python3", "{{prefix}}/plugins/file/api.py", "download_chunk"], "timeout": 30}
+    "roots": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "roots"
+      ],
+      "timeout": 15,
+      "desc": "允许访问的根目录列表"
+    },
+    "list": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "list"
+      ],
+      "timeout": 20
+    },
+    "stat": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "stat"
+      ],
+      "timeout": 15
+    },
+    "read": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "read"
+      ],
+      "timeout": 20
+    },
+    "write": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "write"
+      ],
+      "timeout": 30
+    },
+    "mkdir": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "mkdir"
+      ],
+      "timeout": 15
+    },
+    "touch": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "touch"
+      ],
+      "timeout": 15
+    },
+    "rename": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "rename"
+      ],
+      "timeout": 15
+    },
+    "copy": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "copy"
+      ],
+      "timeout": 60
+    },
+    "chmod": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "chmod"
+      ],
+      "timeout": 15
+    },
+    "delete": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "delete"
+      ],
+      "timeout": 30
+    },
+    "compress": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "compress"
+      ],
+      "timeout": 120
+    },
+    "extract": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "extract"
+      ],
+      "timeout": 120
+    },
+    "search": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "search"
+      ],
+      "timeout": 30
+    },
+    "usage": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "usage"
+      ],
+      "timeout": 30
+    },
+    "upload_begin": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "upload_begin"
+      ],
+      "timeout": 20
+    },
+    "upload_chunk": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "upload_chunk"
+      ],
+      "timeout": 30
+    },
+    "upload_end": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "upload_end"
+      ],
+      "timeout": 30
+    },
+    "download_chunk": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "download_chunk"
+      ],
+      "timeout": 30
+    },
+    "trash_list": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "trash_list"
+      ],
+      "timeout": 30,
+      "desc": "回收站列表"
+    },
+    "trash_restore": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "trash_restore"
+      ],
+      "timeout": 120,
+      "desc": "从回收站恢复"
+    },
+    "trash_purge": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "trash_purge"
+      ],
+      "timeout": 120,
+      "desc": "彻底删除（确认词 DELETE）"
+    },
+    "trash_clear": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/file/api.py",
+        "trash_clear"
+      ],
+      "timeout": 300,
+      "desc": "清空回收站（确认词 清空）"
+    }
   },
   "install": {
     "kind": "cmd",
-    "hint": "限制根目录可把文件管理收进某个目录（如 /www），默认整机",
+    "hint": "限制根目录可把文件管理收进某个目录（如 /www），默认整机；删除默认进回收站，可恢复",
     "form": [
-      {"key": "root", "type": "text", "label": "限制根目录", "default": "/",
-       "pattern": "^/", "required": true, "hint": "必须是绝对路径；留 / 表示整机"}
+      {
+        "key": "root",
+        "type": "text",
+        "label": "限制根目录",
+        "default": "/",
+        "pattern": "^/",
+        "required": true,
+        "hint": "必须是绝对路径；留 / 表示整机"
+      },
+      {
+        "key": "trash",
+        "type": "select",
+        "label": "删除进回收站",
+        "options": [
+          "yes",
+          "no"
+        ],
+        "default": "yes"
+      },
+      {
+        "key": "trash_dir",
+        "type": "text",
+        "label": "回收站目录",
+        "pattern": "^/",
+        "default": "",
+        "hint": "留空=「配置目录/plugins/state/file-trash」；同分区才能瞬间挪动"
+      }
     ],
-    "cmd": [["{{prefix}}/plugins/file/run.sh", "install", "P_ROOT={{root}}"]]
+    "cmd": [
+      [
+        "{{prefix}}/plugins/file/run.sh",
+        "install",
+        "P_ROOT={{root}}",
+        "P_TRASH={{trash}}",
+        "P_TRASH_DIR={{trash_dir}}"
+      ]
+    ]
   },
   "settings": {
     "file": "{{confdir}}/plugins/file.env",
     "hint": "改完立即生效，不需要重启任何服务",
     "form": [
-      {"key": "root", "type": "text", "label": "限制根目录", "pattern": "^/", "required": true}
+      {
+        "key": "root",
+        "type": "text",
+        "label": "限制根目录",
+        "pattern": "^/",
+        "required": true
+      },
+      {
+        "key": "trash",
+        "type": "select",
+        "label": "删除进回收站",
+        "options": [
+          "yes",
+          "no"
+        ],
+        "default": "yes"
+      },
+      {
+        "key": "trash_dir",
+        "type": "text",
+        "label": "回收站目录",
+        "pattern": "^/",
+        "default": "",
+        "hint": "留空=「配置目录/plugins/state/file-trash」；同分区才能瞬间挪动"
+      }
     ],
-    "reload": [["{{prefix}}/plugins/file/run.sh", "apply"]]
+    "reload": [
+      [
+        "{{prefix}}/plugins/file/run.sh",
+        "apply"
+      ]
+    ]
   },
   "actions": {
     "uninstall": {
-      "cmd": [["{{prefix}}/plugins/file/run.sh", "uninstall"]],
+      "cmd": [
+        [
+          "{{prefix}}/plugins/file/run.sh",
+          "uninstall"
+        ]
+      ],
       "confirm": "file",
       "label": "卸载文件管理（不动磁盘上的任何文件）"
     }

@@ -36,6 +36,7 @@ from ui import APP_HTML, LOGIN_HTML
 
 from auth import (check_session, csrf_for, login_allowed, login_failed,
                    make_session, password_ok)
+import totp
 from jobs import job_state, start_apply
 from relay_host import (et_cfg, relay_action, relay_conf_payload, relay_detail, relay_health,
                         relay_job_state, relay_module, relay_save, relay_status,
@@ -148,8 +149,15 @@ class Handler(BaseHTTPRequestHandler):
         return {k: v[0] for k, v in parsed.items() if v}
 
     # -- pages
-    def login_page(self, error=""):
-        html = LOGIN_HTML.replace("__ERROR__", error)
+    def login_page(self, error="", otp=None):
+        if otp is None:
+            otp = totp.enabled()
+        field = ""
+        if otp:
+            field = ('<label for="otp">二步验证码</label>'
+                     '<input id="otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" '
+                     'pattern="[0-9A-Za-z ]*" placeholder="6 位数字，或恢复码" autofocus>')
+        html = (LOGIN_HTML.replace("__ERROR__", error).replace("__OTP_FIELD__", field))
         self.send_text(200 if not error else 401, html, "text/html; charset=utf-8")
 
     def app_page(self):
@@ -201,6 +209,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/csrf":
                 if self.require_auth():
                     self.send_json(200, {"csrf": csrf_for(self.cookie())})
+            elif path == "/api/totp":
+                if self.require_auth():
+                    self.send_json(200, totp.state(PANEL_USER))
             elif path == "/api/status":
                 if self.require_auth():
                     self.send_json(200, self.status_payload())
@@ -312,6 +323,16 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(0.4)
                     self.login_page("账号或密码错误（或尝试过于频繁）")
                     return
+                if totp.enabled():
+                    code = (form.get("otp") or "").strip()
+                    if not code:
+                        self.login_page("请输入二步验证码", otp=True)
+                        return
+                    if not totp.verify(code):
+                        login_failed(ip)
+                        time.sleep(0.4)
+                        self.login_page("验证码不对，或这个码已经用过", otp=True)
+                        return
                 cookie = make_session()
                 extra = {"Set-Cookie": f"ams_session={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL}"}
                 if scheme(self) == "https":
@@ -408,6 +429,31 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(400, {"error": "未知操作"})
                 except ValueError as exc:
                     self.send_json(400, {"error": str(exc)})
+            elif path == "/api/totp":
+                body = self.body_json()
+                action = str(body.get("action") or "").strip()
+                code = str(body.get("code") or "")
+                try:
+                    if action == "setup":
+                        out = totp.begin_setup(PANEL_USER)
+                        out["message"] = "用验证器扫码或手输密钥，再填一个当前验证码启用"
+                    elif action == "enable":
+                        out = totp.enable(code)
+                        out["message"] = "二步验证已启用，下次登录要验证码"
+                    elif action == "disable":
+                        out = totp.disable(code, password_ok=password_ok(str(body.get("password") or "")))
+                        out["message"] = "二步验证已关闭"
+                    elif action == "recovery":
+                        out = {"recovery": totp.regen_recovery(code), "message": "新的恢复码已生成，旧的作废"}
+                    else:
+                        self.send_json(400, {"error": "未知操作"})
+                        return
+                    out["state"] = totp.state(PANEL_USER)
+                    self.send_json(200, out)
+                except totp.TotpError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except OSError as exc:
+                    self.send_json(500, {"error": "读写 %s 失败：%s" % (totp.FILE, exc)})
             elif path == "/api/password":
                 body = self.body_json()
                 old = str(body.get("old", ""))

@@ -8,7 +8,9 @@
 安全边界：
   * 所有路径 realpath 后必须落在 P_ROOT（默认 /）之内，软链接不能逃逸；
   * 系统关键目录自身（/、/usr、/etc …）禁止删除/改名/改权限，其内部文件不限制；
-  * 上传走 /tmp 临时文件 + 原子 rename，不会写出半截目标文件。
+  * 上传走 /tmp 临时文件 + 原子 rename，不会写出半截目标文件；
+  * 删除默认进回收站（同分区 rename，不占额外空间），可恢复 / 彻底删除 / 清空，
+    permanent=true 或关掉 P_TRASH 才真删。
 """
 
 import base64
@@ -97,6 +99,166 @@ def resolve_target(path):
     if base != "/" and not (real == base or real.startswith(base + os.sep)):
         raise Err("路径超出允许范围（%s）" % base)
     return os.path.realpath(os.path.dirname(real)) + "/" + os.path.basename(real)
+
+
+# ----------------------------------------------------------------- 回收站
+def conf_bool(key, default="yes"):
+    return env_get(key, default).strip().lower() in ("1", "yes", "true", "on")
+
+
+def trash_enabled():
+    return conf_bool("P_TRASH", "yes")
+
+
+def trash_root():
+    """回收站目录：默认 <confdir>/plugins/state/file-trash（和 /etc 同分区，rename 即可）。"""
+    raw = env_get("P_TRASH_DIR", "") or os.path.join(CONF_DIR, "plugins", "state", "file-trash")
+    real = os.path.realpath(raw)
+    base = root()
+    if base != "/" and (real == base or not real.startswith(base + os.sep)):
+        raise Err("回收站目录必须在限制根目录 %s 之内：%s" % (base, real))
+    return real
+
+
+def trash_prepare():
+    tr = trash_root()
+    try:
+        os.makedirs(tr, 0o700, exist_ok=True)
+    except OSError as exc:
+        raise Err("回收站目录不可写（%s）：%s" % (tr, exc))
+    return tr
+
+
+def new_trash_id():
+    return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+
+
+def dir_size(path, limit=20000):
+    """递归算体积；文件数超 limit 就停下返回已统计值（避免大目录卡住面板）。"""
+    total = 0
+    seen = 0
+    if not os.path.isdir(path) or os.path.islink(path):
+        try:
+            return os.lstat(path).st_size
+        except OSError:
+            return 0
+    for base, dirs, files in os.walk(path, onerror=lambda e: None):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass
+            seen += 1
+            if seen >= limit:
+                return total
+    return total
+
+
+def fmt_size(num):
+    try:
+        num = float(num)
+    except (TypeError, ValueError):
+        return "?"
+    if num < 0:
+        return "?"
+    for unit in ("B", "K", "M", "G", "T"):
+        if num < 1024 or unit == "T":
+            return ("%d%s" % (num, unit)) if unit == "B" else ("%.1f%s" % (num, unit))
+        num /= 1024.0
+    return "?"
+
+
+def move_to_trash(real):
+    """把 real 挪进回收站。同分区走 os.replace（原子、瞬间），跨分区退化为拷贝。"""
+    tr = trash_prepare()
+    tid = new_trash_id()
+    entry = os.path.join(tr, tid)
+    os.makedirs(entry, 0o700, exist_ok=True)
+    data = os.path.join(entry, "data")
+    try:
+        os.replace(real, data)
+    except OSError:
+        try:
+            shutil.move(real, data)
+        except (OSError, shutil.Error) as exc:
+            shutil.rmtree(entry, ignore_errors=True)
+            raise Err("移入回收站失败（跨分区或权限）：%s" % exc)
+    if os.path.islink(real) or os.path.isfile(real):
+        pass
+    is_dir = os.path.isdir(data) and not os.path.islink(data)
+    meta = {"id": tid, "orig": real, "name": os.path.basename(real.rstrip("/")) or real,
+            "kind": "dir" if is_dir else ("link" if os.path.islink(data) else "file"),
+            "size": dir_size(data), "time": int(time.time()),
+            # ts 是高精度写入时刻：同一秒内连续删多个文件时，靠它才能稳定排出「谁最旧」。
+            # time 只保留秒级，用于界面展示。
+            "ts": round(time.time(), 6)}
+    with open(os.path.join(entry, "meta.json"), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, ensure_ascii=False)
+    os.chmod(os.path.join(entry, "meta.json"), 0o600)
+    trim_trash(tr)
+    return meta
+
+
+def trim_trash(tr=None):
+    """条数 / 体积超限就从最旧的开始清（P_TRASH_KEEP / P_TRASH_MAX_MB）。"""
+    tr = tr or trash_root()
+    try:
+        keep = int(env_get("P_TRASH_KEEP", "200") or 200)
+    except ValueError:
+        keep = 200
+    try:
+        maxmb = int(env_get("P_TRASH_MAX_MB", "2048") or 2048)
+    except ValueError:
+        maxmb = 2048
+    items = list_trash_entries(tr)
+    total = sum(it["size"] for it in items)
+    removed = []
+    while items and (len(items) > keep or total > maxmb * 1024 * 1024):
+        oldest = items.pop()          # items 按时间倒序，尾部最旧
+        total -= oldest["size"]
+        if purge_entry(oldest["id"], tr):
+            removed.append(oldest["id"])
+    return removed
+
+
+def list_trash_entries(tr=None):
+    tr = tr or trash_root()
+    rows = []
+    try:
+        names = os.listdir(tr)
+    except OSError:
+        return rows
+    for tid in names:
+        meta_path = os.path.join(tr, tid, "meta.json")
+        try:
+            with open(meta_path, encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or "orig" not in meta:
+            continue
+        meta.setdefault("id", tid)
+        meta["size"] = int(meta.get("size") or 0)
+        meta["human_size"] = fmt_size(meta["size"])
+        meta["time_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(meta.get("time") or 0))
+        rows.append(meta)
+    rows.sort(key=lambda m: (m.get("ts") or m.get("time") or 0, m["id"]), reverse=True)
+    return rows
+
+
+def purge_entry(tid, tr=None):
+    """彻底删掉一条回收站记录。tid 只允许出现在回收站目录下，防路径穿越。"""
+    tr = tr or trash_root()
+    tid = os.path.basename(str(tid or "").strip())
+    if not tid or tid in (".", ".."):
+        return False
+    entry = os.path.join(tr, tid)
+    if os.path.dirname(os.path.realpath(entry)) != os.path.realpath(tr):
+        return False
+    if not os.path.isdir(entry):
+        return False
+    shutil.rmtree(entry, ignore_errors=True)
+    return True
 
 
 def guard_write(real, what="修改"):
@@ -336,13 +498,106 @@ def ep_delete(payload):
             empty = False
         if not empty and not recursive:
             raise Err("目录非空，需要确认递归删除")
-        if recursive:
-            shutil.rmtree(real)
+    permanent = bool(payload.get("permanent")) or not trash_enabled()
+    if permanent:
+        if os.path.isdir(real) and not os.path.islink(real):
+            if recursive:
+                shutil.rmtree(real)
+            else:
+                os.rmdir(real)
         else:
-            os.rmdir(real)
-    else:
-        os.unlink(real)
-    return {"path": real}
+            os.unlink(real)
+        return {"path": real, "permanent": True}
+    meta = move_to_trash(real)
+    return {"path": real, "trash": True, "id": meta["id"],
+            "msg": "已移入回收站（可恢复），彻底删除请到回收站操作"}
+
+
+def ep_trash_list(_payload):
+    tr = trash_root()
+    rows = list_trash_entries(tr)
+    total = sum(r["size"] for r in rows)
+    return {"ok": True, "rows": rows, "total": len(rows),
+            "size": total, "human_size": fmt_size(total), "dir": tr,
+            "enabled": trash_enabled(),
+            "keep": env_get("P_TRASH_KEEP", "200"), "max_mb": env_get("P_TRASH_MAX_MB", "2048")}
+
+
+def ep_trash_restore(payload):
+    ids = payload.get("ids") or ([payload.get("id")] if payload.get("id") else [])
+    if not ids:
+        raise Err("没有选中要恢复的条目")
+    tr = trash_root()
+    done, skipped = [], []
+    for tid in ids:
+        tid = os.path.basename(str(tid or "").strip())
+        entry = os.path.join(tr, tid)
+        try:
+            with open(os.path.join(entry, "meta.json"), encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            skipped.append({"id": tid, "why": "条目不存在或已损坏"})
+            continue
+        orig = str(meta.get("orig") or "")
+        if not orig.startswith("/"):
+            skipped.append({"id": tid, "why": "原路径无效"})
+            continue
+        # 原路径仍必须在允许范围内（防止改过 P_ROOT 后借恢复越界）
+        try:
+            parent = resolve(os.path.dirname(orig.rstrip("/")) or "/", must_exist=False)
+        except Err as exc:
+            skipped.append({"id": tid, "why": str(exc)})
+            continue
+        if not os.path.isdir(parent):
+            try:
+                os.makedirs(parent, 0o755, exist_ok=True)
+            except OSError as exc:
+                skipped.append({"id": tid, "why": "原目录建不回来：%s" % exc})
+                continue
+        if os.path.lexists(orig) and not payload.get("overwrite"):
+            skipped.append({"id": tid, "why": "原位置已有同名文件：%s" % orig})
+            continue
+        data = os.path.join(entry, "data")
+        if not os.path.lexists(data):
+            skipped.append({"id": tid, "why": "回收站里的内容丢了"})
+            continue
+        if os.path.lexists(orig):
+            shutil.rmtree(orig, ignore_errors=True) if os.path.isdir(orig) else os.unlink(orig)
+        try:
+            os.replace(data, orig)
+        except OSError:
+            try:
+                shutil.move(data, orig)
+            except (OSError, shutil.Error) as exc:
+                skipped.append({"id": tid, "why": str(exc)})
+                continue
+        purge_entry(tid, tr)
+        done.append({"id": tid, "path": orig})
+    return {"ok": True, "restored": done, "skipped": skipped,
+            "msg": "恢复 %d 条%s" % (len(done), ("，跳过 %d 条" % len(skipped)) if skipped else "")}
+
+
+def ep_trash_purge(payload):
+    ids = payload.get("ids") or ([payload.get("id")] if payload.get("id") else [])
+    if not ids:
+        raise Err("没有选中要删除的条目")
+    if str(payload.get("confirm") or "") != "DELETE":
+        raise Err("彻底删除后无法恢复，确认词要输 DELETE")
+    tr = trash_root()
+    n = 0
+    for tid in ids:
+        if purge_entry(tid, tr):
+            n += 1
+    return {"ok": True, "purged": n}
+
+
+def ep_trash_clear(payload):
+    if str(payload.get("confirm") or "") != "清空":
+        raise Err("清空回收站要输确认词「清空」")
+    tr = trash_root()
+    rows = list_trash_entries(tr)
+    n = sum(1 for r in rows if purge_entry(r["id"], tr))
+    return {"ok": True, "purged": n}
 
 
 def ep_compress(payload):
@@ -548,6 +803,10 @@ HANDLERS = {
     "copy": ep_copy,
     "chmod": ep_chmod,
     "delete": ep_delete,
+    "trash_list": ep_trash_list,
+    "trash_restore": ep_trash_restore,
+    "trash_purge": ep_trash_purge,
+    "trash_clear": ep_trash_clear,
     "compress": ep_compress,
     "extract": ep_extract,
     "search": ep_search,

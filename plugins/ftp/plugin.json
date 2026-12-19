@@ -1,0 +1,205 @@
+{
+  "id": "ftp",
+  "name": "FTP",
+  "version": "1.0.0",
+  "category": "web",
+  "description": "pure-ftpd 虚拟用户管理：家目录、配额、端口、TLS（对标宝塔「FTP」页）。密码只经由 stdin 传给 pure-pw，不落明文、不进 argv",
+  "capabilities": [
+    "虚拟用户增删改（家目录、磁盘配额、备注）",
+    "pure-ftpd 启停与参数应用（端口、最大连接数、被动端口、机会式/强制 TLS）",
+    "自签证书一键生成（openssl）",
+    {
+      "label": "风险提示",
+      "hint": "FTP 是明文协议，凭据与数据都不加密：只在内网/VPN 用；公网请开强制 TLS，或直接用 sftp（宝塔的 FTP 也是同一个 pure-ftpd）"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "ftp"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/ftp.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "ftp",
+        "label": "FTP",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/ftp/run.sh",
+        "install",
+        "P_HOME_ROOT={{home_root}}",
+        "P_PORT={{port}}",
+        "P_TLS={{tls}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "home_root",
+        "type": "text",
+        "label": "默认家目录根",
+        "default": "/www/wwwroot",
+        "hint": "新建用户时默认挂在这下面；你也可以给每个用户单独指定路径"
+      },
+      {
+        "key": "port",
+        "type": "number",
+        "label": "控制端口",
+        "default": 2121,
+        "min": 1024,
+        "max": 65535,
+        "hint": "监听端口；默认 2121 不用占系统的 21，避免和别的 ftp 服务打架"
+      },
+      {
+        "key": "tls",
+        "type": "select",
+        "label": "TLS 模式",
+        "default": "2",
+        "options": [
+          {
+            "value": "2",
+            "label": "机会式（客户端支持就加密）"
+          },
+          {
+            "value": "1",
+            "label": "强制 TLS（明文连接一律拒绝）"
+          },
+          {
+            "value": "0",
+            "label": "关闭 TLS（不推荐）"
+          }
+        ]
+      }
+    ],
+    "hint": "需要 apt 安装 pure-ftpd。装完在插件参数里改端口/TLS，保存即生效。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/ftp.env",
+    "reload": [
+      [
+        "{{prefix}}/plugins/ftp/run.sh",
+        "apply"
+      ]
+    ]
+  },
+  "actions": [
+    {
+      "id": "restart",
+      "label": "重启 pure-ftpd",
+      "confirm": "重启 FTP 服务？在线传输会中断"
+    }
+  ],
+  "services": [
+    "ams-ftp"
+  ],
+  "logs": [
+    {
+      "label": "FTP 日志",
+      "path": "/var/log/ams/ftp.log"
+    }
+  ],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "status"
+      ],
+      "timeout": 20,
+      "desc": "FTP 状态与统计"
+    },
+    "install": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "install"
+      ],
+      "timeout": 400,
+      "desc": "安装 pure-ftpd 并启动"
+    },
+    "apply": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "apply"
+      ],
+      "timeout": 60,
+      "desc": "应用参数并重启"
+    },
+    "users": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "users"
+      ],
+      "timeout": 20,
+      "desc": "用户列表"
+    },
+    "user_save": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "user_save"
+      ],
+      "timeout": 60,
+      "desc": "新建/修改用户"
+    },
+    "user_remove": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "user_remove"
+      ],
+      "timeout": 60,
+      "desc": "删除用户（需确认词）"
+    },
+    "svc": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "svc"
+      ],
+      "timeout": 40,
+      "desc": "启停/重启"
+    },
+    "tls": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "tls"
+      ],
+      "timeout": 60,
+      "desc": "切换 TLS 模式"
+    },
+    "logs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "logs"
+      ],
+      "timeout": 20,
+      "desc": "查看日志"
+    },
+    "dirs": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/ftp/api.py",
+        "dirs"
+      ],
+      "timeout": 15,
+      "desc": "可选家目录"
+    }
+  }
+}

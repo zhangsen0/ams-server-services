@@ -24,7 +24,7 @@ bad() { echo "FAIL $*"; fail=1; }
 
 mapfile -t IDS < <(cd "$SRC/plugins" && ls -d */ | sed 's:/$::' | grep -v '^_' | sort)
 mans_all=" ${IDS[*]} "
-WANT_PLUGINS=30   # 增删插件目录时同步改这里
+WANT_PLUGINS=36   # 增删插件目录时同步改这里
 [[ "${#IDS[@]}" -eq $WANT_PLUGINS ]] && echo "ok   插件数量 $WANT_PLUGINS" || bad "插件数量 ${#IDS[@]}（期望 $WANT_PLUGINS）"
 
 for pid in "${IDS[@]}"; do
@@ -120,7 +120,9 @@ done
 echo "ok   清单/脚本静态检查"
 
 for pid in "${IDS[@]}"; do
-    case "$pid" in nodes|argo|warp|easytier) continue ;; esac
+    # file 的 trash_dir 依赖 root（必须在 root 之内），通用取值造不出合法组合，
+    # 它的 install dry-run 由 tools/test-file-api.sh 单独断言。
+    case "$pid" in nodes|argo|warp|easytier|file) continue ;; esac
     if ! timeout 20 bash "$SRC/plugins/$pid/run.sh" status >"$TMP/out" 2>&1; then
         bad "$pid status 退出码非 0：$(tail -2 "$TMP/out" | tr '\n' ' ')"
     fi
@@ -129,7 +131,9 @@ echo "ok   每个插件 status 可执行"
 
 # 带参数的 install dry-run（按表单默认值生成 P_KEY=VALUE）
 for pid in "${IDS[@]}"; do
-    case "$pid" in nodes|argo|warp|easytier) continue ;; esac
+    # file 的 trash_dir 依赖 root（必须在 root 之内），通用取值造不出合法组合，
+    # 它的 install dry-run 由 tools/test-file-api.sh 单独断言。
+    case "$pid" in nodes|argo|warp|easytier|file) continue ;; esac
     args=$(python3 - "$SRC/plugins/$pid/plugin.json" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -148,6 +152,8 @@ for f in (m.get("install") or {}).get("form") or []:
         val = "root@127.0.0.1"
     elif key in ("src", "dst", "zone", "record", "domain"):
         val = "example.com"
+    elif (f.get("pattern") or "").startswith("^/"):
+        val = "/tmp/ams-dry"
     else:
         val = f.get("default") or "test"
     out.append("P_%s=%s" % (key.upper(), val))

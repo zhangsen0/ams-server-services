@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Redis</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<style>
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .grow{flex:1}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+  .stat{border:1px solid #e5e7eb;border-radius:10px;padding:10px}
+  .stat b{display:block;font-size:18px}
+  .stat span{font-size:12px;color:#6b7280}
+  pre{background:#0b1020;color:#d1e0ff;padding:10px;border-radius:8px;overflow:auto;max-height:320px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>Redis</strong>
+    <span id="pill" class="pill">…</span>
+    <span class="grow"></span>
+    <button class="btn" id="btnSvc">重启服务</button>
+  </div>
+  <div class="stats" id="stats"></div>
+
+  <div class="bar">
+    <input id="q" placeholder="键匹配，如 user:*" class="grow">
+    <button class="btn" id="btnScan">扫描</button>
+    <button class="btn" id="btnMore">下一页</button>
+  </div>
+  <div id="keys"></div>
+
+  <div class="bar" style="margin-top:14px">
+    <button class="btn" id="btnCfg">配置</button>
+    <button class="btn" id="btnSlow">慢日志</button>
+    <button class="btn danger" id="btnFlush">清空库</button>
+    <button class="btn" id="btnPass">改密码</button>
+  </div>
+</div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script>
+var cursor = "0", lastMatch = "*";
+
+function stat(label, val) {
+  return "<div class='stat'><b>" + Ams.esc(String(val)) + "</b><span>" + Ams.esc(label) + "</span></div>";
+}
+
+function load() {
+  Ams.api("status").then(function (d) {
+    var pill = document.getElementById("pill");
+    pill.textContent = d.running ? "运行中 · " + (d.version || "") : (d.installed ? "未运行" : "未安装");
+    pill.className = "pill " + (d.running ? "ok" : "danger");
+    if (!d.running) {
+      document.getElementById("stats").innerHTML = "<div class='stat'><b>—</b><span>" +
+        Ams.esc(d.warn || "Redis 不可用") + "</span></div>";
+      return;
+    }
+    document.getElementById("stats").innerHTML =
+      stat("内存", d.used_memory_human) + stat("键数", d.keys) +
+      stat("命中率", d.hit_rate + "%") + stat("客户端", d.connected_clients) +
+      stat("命令总数", d.total_commands) + stat("淘汰", d.evicted) +
+      stat("上限", d.maxmemory ? Ams.bytes(d.maxmemory) : "不限") +
+      stat("策略", d.maxmemory_policy || "-") + stat("运行天数", d.uptime_days);
+  }).catch(function (e) { Ams.toast(String(e)); });
+}
+
+function renderKeys(d) {
+  cursor = d.cursor || "0";
+  Ams.table(document.getElementById("keys"), {
+    cols: [
+      {key: "key", label: "键", render: function (r) { return "<span class='mono'>" + Ams.esc(r.key) + "</span>"; }},
+      {key: "type", label: "类型"},
+      {key: "ttl", label: "TTL", render: function (r) {
+        return r.ttl === "-1" ? "永久" : (r.ttl === "-2" ? "已过期" : r.ttl + "s"); }},
+      {key: "_", label: "操作", render: function (r) {
+        return "<button class='btn sm' data-view='" + Ams.esc(r.key) + "'>查看</button> " +
+               "<button class='btn sm danger' data-del='" + Ams.esc(r.key) + "'>删</button>"; }},
+    ],
+    rows: d.rows || [], empty: "没有匹配的键",
+  });
+  Ams.toast("本页 " + (d.rows || []).length + " 个，cursor=" + cursor);
+}
+
+document.getElementById("btnScan").onclick = function () {
+  lastMatch = document.getElementById("q").value || "*";
+  Ams.api("keys", {match: lastMatch, cursor: "0"}).then(renderKeys);
+};
+document.getElementById("btnMore").onclick = function () {
+  Ams.api("keys", {match: lastMatch, cursor: cursor}).then(renderKeys);
+};
+
+document.getElementById("keys").addEventListener("click", function (ev) {
+  var t = ev.target;
+  if (t.dataset.view) {
+    Ams.api("key_get", {key: t.dataset.view}).then(function (d) {
+      Ams.modal("键 " + d.key, "<p class='mono'>type=" + Ams.esc(d.type) + " ttl=" + Ams.esc(d.ttl) +
+        "</p><pre class='mono'>" + Ams.esc(d.value) + "</pre>", {ok: "关闭", onOk: function () { Ams.closeModal(); }});
+    });
+  } else if (t.dataset.del) {
+    var k = t.dataset.del;
+    Ams.confirm("删除键 " + k + "？不可恢复。", {danger: true, needWord: "DELETE"}).then(function (ok) {
+      if (!ok) return;
+      Ams.api("key_del", {keys: [k], confirm: "DELETE"}).then(function () { Ams.toast("已删除"); load(); });
+    });
+  }
+});
+
+document.getElementById("btnCfg").onclick = function () {
+  Ams.api("config").then(function (d) {
+    var c = d.config;
+    var body = "<div class='field'><label>maxmemory（如 64mb / 0=不限）</label><input id='cMem' value='" + Ams.esc(c.maxmemory) + "'></div>" +
+      "<div class='field'><label>淘汰策略</label><select id='cPol'>" +
+      (c.policies || []).map(function (p) {
+        return "<option" + (p === c["maxmemory-policy"] ? " selected" : "") + ">" + p + "</option>"; }).join("") +
+      "</select></div>" +
+      "<div class='field'><label>timeout（秒，0=不断开）</label><input id='cTmo' value='" + Ams.esc(c.timeout) + "'></div>" +
+      "<div class='field'><label>save（如 900 1）</label><input id='cSave' value='" + Ams.esc(c.save) + "'></div>" +
+      "<div class='field'><label>appendonly</label><select id='cAof'><option" + (c.appendonly === "no" ? " selected" : "") +
+      ">no</option><option" + (c.appendonly === "yes" ? " selected" : "") + ">yes</option></select></div>";
+    Ams.modal("Redis 配置（白名单）", body, {
+      ok: "保存并 REWRITE",
+      onOk: function () {
+        Ams.api("save_config", {items: {
+          "maxmemory": document.getElementById("cMem").value.trim(),
+          "maxmemory-policy": document.getElementById("cPol").value,
+          "timeout": document.getElementById("cTmo").value.trim(),
+          "save": document.getElementById("cSave").value.trim(),
+          "appendonly": document.getElementById("cAof").value,
+        }}).then(function () { Ams.toast("已生效"); Ams.closeModal(); load(); });
+      }
+    });
+  });
+};
+
+document.getElementById("btnSlow").onclick = function () {
+  Ams.api("slowlog", {count: 30}).then(function (d) {
+    Ams.modal("慢日志", "<pre class='mono'>" + Ams.esc((d.rows || []).map(function (r) {
+      return "#" + r.id + " " + r.cmd; }).join("\n") || "没有慢查询") + "</pre>",
+      {ok: "关闭", onOk: function () { Ams.closeModal(); }});
+  });
+};
+
+document.getElementById("btnFlush").onclick = function () {
+  var db = prompt("要清空的库号（0–15）：", "0");
+  if (db === null) return;
+  Ams.confirm("清空 db" + db + " 的全部键？不可恢复。", {danger: true, needWord: db}).then(function (ok) {
+    if (!ok) return;
+    Ams.api("flush", {db: db, confirm: db}).then(function () { Ams.toast("已清空"); load(); });
+  });
+};
+
+document.getElementById("btnPass").onclick = function () {
+  var pw = prompt("新的 Redis 密码（至少 8 位，留空=关闭认证）：", "");
+  if (pw === null) return;
+  Ams.api("set_password", {password: pw}).then(function (d) { Ams.toast(d.msg || "已更新"); });
+};
+
+document.getElementById("btnSvc").onclick = function () {
+  Ams.confirm("重启 Redis？所有客户端会短暂断连。").then(function (ok) {
+    if (!ok) return;
+    Ams.busy(true);
+    Ams.api("svc", {action: "restart"}).then(function () { Ams.toast("已重启"); load(); })
+      .finally(function () { Ams.busy(false); });
+  });
+};
+
+load();
+</script>
+</body>
+</html>

@@ -262,6 +262,9 @@ def render(site):
     add("    index %s;" % site["index"])
     add("    access_log %s;" % acc)
     add("    error_log %s;" % err)
+    waf_snip = os.path.join(a.conf_dir, "plugins", "waf", "sites", name + ".conf")
+    if os.path.isfile(waf_snip):
+        add("    include %s;   # AMS WAF 规则（waf 插件生成）" % waf_snip)
     add("")
     if site["gzip"]:
         add("    gzip on;")

@@ -1,4 +1,4 @@
-# 插件规范（AMS 1.4.1+）
+# 插件规范（AMS 1.17.0）
 
 AMS 面板是**服务器管理员**：只管资源概览、系统服务、网络、账号、部署向导。
 其余一切业务能力（节点内核、Argo、WARP、EasyTier……）都是**插件**。
@@ -27,6 +27,12 @@ plugins/
   php/plugin.json          PHP 运行环境（自带 UI：配置/扩展/进程池/日志）
   terminal/plugin.json     Web 终端（自带 UI：pty + unix socket，默认关闭）
   store/plugin.json        软件商店（自带 UI：组件 apt 安装 + 插件包安装/卸载）
+  ftp/plugin.json          FTP 服务（自带 UI：虚拟用户/家目录/TLS/配额）
+  projects/plugin.json     网站项目托管（自带 UI：Node/Python/Java/Go/静态/shell）
+  waf/plugin.json          站点防护（自带 UI：nginx 规则/防篡改/木马查杀）
+  notify/plugin.json       消息通知（自带 UI：SMTP/Telegram/钉钉/企业微信/Webhook）
+  redis/plugin.json        Redis 管理（自带 UI：指标/键/slowlog/配置/密码/按库清空）
+  cloudbackup/plugin.json  云存储备份（自带 UI：rclone 远端与备份任务）
   _shared/                 插件共用运行库（lib.sh）、后端 SDK（ams_api.py）与前端 SDK（ui/ams.js）
   _template/               可复制的参考实现（api.py + run.sh + ui/index.html）
   _template/plugin.json    模板（下划线开头的目录被跳过）
@@ -309,11 +315,11 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 # 面板「插件」页刷新即可看到
 ```
 
-### 8.1 九个带 UI 的内置功能插件
+### 8.1 十五个带 UI 的内置功能插件
 
 | 插件 | 页签 | 后端 | 说明 |
 |---|---|---|---|
-| `file` | 文件 | `plugins/file/api.py` | 目录浏览/编辑/上传下载/打包解压/chmod/搜索；根目录由 `P_ROOT` 限定，默认 `/` |
+| `file` | 文件 | `plugins/file/api.py` | 目录浏览/编辑/上传下载/打包解压/chmod/搜索；根目录由 `P_ROOT` 限定，默认 `/`。**删除默认进回收站**（可恢复/彻底删/清空，`P_TRASH=no` 或 `permanent:true` 才真删） |
 | `cron` | 计划任务 | `plugins/cron/api.py` | 真源 `/etc/ams/plugins/cron.json`，crontab 是投影；只替换 `# ams:<8位id>\|` 标记行 |
 | `monitor` | 监控 | `plugins/monitor/api.py` | 纯 `/proc` 解析，无 psutil；`tick.sh` 定时采样到 `/var/log/ams/monitor.jsonl` |
 | `docker` | Docker | `plugins/docker/api.py` | 直连 Engine API（unix/tcp/https），零依赖；18 个端点，默认只读 + 受控写；`P_HOST` 可指向远端 daemon |
@@ -322,6 +328,12 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 | `php` | PHP | `plugins/php/api.py` | 多版本探测、fpm 启停、`conf.d/99-ams.ini` 白名单改配置、扩展 apt 安装、进程池与日志 |
 | `terminal` | 终端 | `plugins/terminal/daemon.py` + `api.py` | 真 pty（`pty.fork` + bash），单线程 select，unix socket 0600，**默认关闭**，最多 3 会话、30 分钟空闲回收 |
 | `store` | 软件商店 | `plugins/store/api.py` | 10 个系统组件一键 apt 安装 + 插件包（`.tar.gz`）上传/结构校验/安装/卸载（卸载进 trash 可恢复） |
+| `ftp` | FTP | `plugins/ftp/api.py` | pure-ftpd 虚拟用户（`pure-pw`）：增删用户、改密码、家目录、带宽/磁盘配额、TLS 三档；密码走 stdin，不进 argv |
+| `projects` | 项目 | `plugins/projects/api.py` | Node/Python/Java/Go/静态/shell 六类托管：运行时 apt 装、端口与启动命令、systemd（无 systemd 退化 nohup）、env 校验 |
+| `waf` | 防护 | `plugins/waf/api.py` | 按站点生成 nginx 规则（IP 黑白名单+CIDR、UA/URL/方法、CC、上传体积），`nginx -t` 失败回滚；文件防篡改 sha256 基线；木马查杀 |
+| `notify` | 通知 | `plugins/notify/api.py` | SMTP(SSL/STARTTLS)、Telegram、钉钉(HMAC 加签)、企业微信、Webhook；渠道 600、字段打码、历史 200 条 |
+| `redis` | Redis | `plugins/redis/api.py` | INFO 指标、SCAN 分页、按类型读值 / string 写值、slowlog、5 键白名单改配置、改密码、按库 flush（确认词=库号） |
+| `cloudbackup` | 云备份 | `plugins/cloudbackup/api.py` | rclone 封装：9 类后端、远端浏览、copy/sync/move 任务与运行历史；`rclone.conf` 600；只做 copy/sync/move |
 
 共同点：**没有常驻进程**（`terminal` 的 daemon 只在打开终端时存在，关掉即退），
 面板只在请求时起一次 python（RSS ≈ 10–30MB，毫秒级退出）。分片上传/下载把单次请求体压在 1MB 以内。
@@ -329,8 +341,8 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 前端用 `plugins/_shared/ui/ams.js`（`table/form/modal/confirm/poll`），
 契约见 [插件架构](plugin-arch.md)，可复制实现见 `plugins/_template/`。
 
-与宝塔面板的功能对照、以及哪些「宝塔功能」在小内存上根本做不了，见
-[宝塔功能对照](baota-parity.md)。
+与宝塔面板的功能对照见 [宝塔功能对照](baota-parity.md)——1.17.0 起已无「做不了」的功能，
+重组件只是把代价（磁盘/内存）写在安装确认框里。
 
 插件开发（目录结构、字段全表、运行时库、调试与验收步骤）见
 [插件开发手册](plugin-dev.md)；自带 UI 见 [插件自带 UI 规范](plugin-ui.md)。
@@ -368,3 +380,7 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 - 插件探测只做文件 `stat` / 进程匹配 / 读小文件，避免每次刷新都跑重命令。
 - 依赖可以自由引入（apt / 系统二进制 / pip），但必须可降级：缺依赖时报一条人话错误，
   而不是抛 traceback（各插件的 `which`/`have` 分支即为此）。
+- 「提示」的三种落地方式（1.17.0 全部在用）：
+  1. `capabilities` 里写 `{"label": "...", "hint": "装 pure-ftpd，磁盘 ≈3MB，常驻 2–5MB"}` ——安装确认框直接显示；
+  2. 后端返回 `warn` 字段（`Ams.mem_hint(mb, name)`，按 `mem_avail_mb()` 判断）——装完在输出里提一句；
+  3. 安装表单字段的 `hint` ——填参数时就看见代价。

@@ -217,54 +217,108 @@
     var one = paths.length === 1;
     var it = one ? byPath(paths[0]) : null;
     var isDir = one && it && it.type === "dir";
+    var target = one ? paths[0] : paths.length + " 个文件";
     var ok = await confirmBox("确认删除",
-      (one ? paths[0] : paths.length + " 个文件") +
-      (isDir ? "\n\n目录会被递归删除，不可恢复。" : "\n\n删除后不可恢复。"));
+      target + (isDir ? "\n\n目录会连同内容一起删除。" : "") +
+      "\n\n默认移入回收站，可以再恢复；回收站里彻底删除才不可恢复。");
     if (!ok) return;
-    try {
-      await call("delete", { path: paths[0], recursive: isDir });
-      if (!one) { for (var i = 0; i < paths.length; i++) await call("delete", { path: paths[i], recursive: false }); }
-      Ams.toast("已删除");
-      load(cwd);
-    } catch (e) { /* 已 toast */ }
+    var failed = 0, freed = false;
+    for (var i = 0; i < paths.length; i++) {
+      try {
+        var r = await call("delete", { path: paths[i], recursive: true });
+        if (r && r.trash) freed = true;
+      } catch (e) { failed++; }
+    }
+    Ams.toast(failed ? (paths.length - failed) + " 个已删除，" + failed + " 个失败"
+                     : (freed ? "已移入回收站" : "已彻底删除"));
+    load(cwd);
   }
 
-  $("#delBtn").onclick = function () { if (sel.size) del([...sel]); };
+  /* ---------------------------------------------------------------- 回收站 */
+  var trashRows = [];
 
-  $("#permBtn").onclick = function () {
-    var it = byPath([...sel][0]);
-    if (it) chmodSingle(it);
-  };
+  async function trashLoad() {
+    var d = await call("trash_list", {});
+    trashRows = d.rows || [];
+    $("#trashMeta").textContent = d.total + " 条 · " + d.human_size;
+    $("#trashHint").textContent = d.enabled
+      ? "删除的文件先放这里（" + d.dir + "，上限 " + d.keep + " 条 / " + d.max_mb + "MB，超了自动清最旧）"
+      : "回收站当前关闭（P_TRASH=no）：删除即真删，请注意";
+    var html = trashRows.map(function (r, i) {
+      return "<tr data-id='" + Ams.esc(r.id) + "'>" +
+        "<td><input type='checkbox' class='tpick' data-i='" + i + "' style='width:auto'></td>" +
+        "<td class='name'>" + (r.kind === "dir" ? "📁 " : r.kind === "link" ? "🔗 " : "📄 ") +
+          "<span class='mono'>" + Ams.esc(r.orig) + "</span></td>" +
+        "<td class='mono'>" + Ams.esc(r.human_size) + "</td>" +
+        "<td class='mono small'>" + Ams.esc(r.time_str) + "</td>" +
+        "<td><button class='mini' data-tact='restore' data-id='" + Ams.esc(r.id) + "'>恢复</button> " +
+          "<button class='mini danger' data-tact='purge' data-id='" + Ams.esc(r.id) + "'>彻底删</button></td></tr>";
+    }).join("");
+    $("#trashRows").innerHTML = html || "<tr><td colspan='5' class='empty'>回收站是空的</td></tr>";
+    trashSync();
+  }
 
-  $("#packBtn").onclick = async function () {
-    var targets = sel.size ? [...sel] : [];
-    if (!targets.length) { Ams.toast("先选中要打包的文件"); return; }
-    var base = targets[0].split("/").pop();
-    var name = await prompt("打包为", base + ".tar.gz", "支持 .tar.gz / .zip");
-    if (!name) return;
-    var d = await call("compress", { paths: targets, to: cwd.replace(/\/$/, "") + "/" + name });
-    Ams.toast("已打包 " + Ams.bytes(d.size));
-    load(cwd);
-  };
+  function trashPicked() {
+    return Array.prototype.map.call(document.querySelectorAll("#trashRows .tpick:checked"),
+      function (b) { return trashRows[Number(b.dataset.i)].id; });
+  }
 
-  $("#unpackBtn").onclick = async function () {
-    var p = [...sel][0];
-    if (!p) return;
-    var ok = await confirmBox("解压", "解压 " + p + "\n到当前目录 " + cwd + " ?");
+  function trashSync() {
+    var n = trashPicked().length;
+    $("#trashRestore").disabled = n === 0;
+    $("#trashPurge").disabled = n === 0;
+  }
+
+  async function trashRestore(ids) {
+    if (!ids || !ids.length) return;
+    var ok = await confirmBox("恢复", "把 " + ids.length + " 个条目放回原路径？原位置已有同名文件会跳过。");
     if (!ok) return;
-    await call("extract", { path: p, to: cwd });
-    Ams.toast("已解压");
+    var d = await call("trash_restore", { ids: ids });
+    Ams.toast(d.msg || "已恢复");
+    if (d.skipped && d.skipped.length) {
+      Ams.toast("跳过：" + d.skipped.map(function (x) { return x.why; }).join("；"), 5000);
+    }
+    trashLoad();
     load(cwd);
-  };
+  }
 
-  $("#findBtn").onclick = async function () {
-    var q = await prompt("在当前目录下搜索", "", "文件名包含…");
-    if (!q) return;
-    var d = await call("search", { path: cwd, q: q, depth: 4, limit: 300 });
-    searching = true;
-    items = d.items || [];
-    render({ disk: null });
-    $("#foot").textContent = "搜索「" + q + "」：" + items.length + (d.truncated ? "+ （已达上限）" : " 项") + " · 点刷新返回目录";
+  async function trashPurge(ids) {
+    if (!ids || !ids.length) return;
+    var ok = await confirmBox("彻底删除", ids.length + " 个条目将被永久删除，无法恢复。确认词请输入 DELETE。");
+    if (!ok) return;
+    await call("trash_purge", { ids: ids, confirm: "DELETE" });
+    Ams.toast("已彻底删除");
+    trashLoad();
+  }
+
+  $("#trashBtn").onclick = function () {
+    $("#trashMask").classList.add("on");
+    $("#trashRows").innerHTML = "<tr><td colspan='5' class='empty'>加载中…</td></tr>";
+    trashLoad().catch(function () {});
+  };
+  $("#trashClose").onclick = function () { $("#trashMask").classList.remove("on"); };
+  $("#trashAll").onchange = function () {
+    var on = this.checked;
+    document.querySelectorAll("#trashRows .tpick").forEach(function (b) { b.checked = on; });
+    trashSync();
+  };
+  $("#trashRows").addEventListener("click", function (e) {
+    if (e.target.classList.contains("tpick")) { trashSync(); return; }
+    var b = e.target.closest("button[data-tact]");
+    if (!b) return;
+    if (b.dataset.tact === "restore") trashRestore([b.dataset.id]);
+    else trashPurge([b.dataset.id]);
+  });
+  $("#trashRestore").onclick = function () { trashRestore(trashPicked()); };
+  $("#trashPurge").onclick = function () { trashPurge(trashPicked()); };
+  $("#trashClear").onclick = async function () {
+    var ok = await confirmBox("清空回收站", "回收站里的全部内容将被永久删除。确认词请输入 清空。");
+    if (!ok) return;
+    var word = await prompt("清空回收站", "", "输入 清空 两个字");
+    if (word !== "清空") { Ams.toast("确认词不对，已取消"); return; }
+    await call("trash_clear", { confirm: "清空" });
+    Ams.toast("回收站已清空");
+    trashLoad();
   };
 
   /* ---------------------------------------------------------------- 上传 */

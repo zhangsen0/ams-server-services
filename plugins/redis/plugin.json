@@ -1,0 +1,191 @@
+{
+  "id": "redis",
+  "name": "Redis 管理",
+  "version": "1.0.0",
+  "category": "db",
+  "description": "Redis 实例状态、键浏览/查看/删除、慢日志、白名单配置（内存上限/淘汰策略/超时/持久化）、连接密码与启停（对标宝塔 Redis 模块）",
+  "capabilities": [
+    "状态：版本、内存占用、命中率、键数、过期数、连接数、淘汰/拒绝计数",
+    "键管理：SCAN 分页浏览（带 type/ttl）、按类型取值（string/hash/list/set/zset/stream）、改 string、批量删除（确认词 DELETE）",
+    "慢日志 SLOWLOG GET 解析",
+    "配置白名单：maxmemory / maxmemory-policy / timeout / save / appendonly，改完 CONFIG REWRITE 落盘",
+    "连接密码：REDISCLI_AUTH 环境变量传递（ps 看不到），改完写回 600 的 env",
+    "清库/启停：flushdb 要确认词=库号，svc 走系统 redis-server.service",
+    {
+      "label": "代价提示",
+      "hint": "apt 装 redis-server 约 30MB 磁盘；128M 小机建议 maxmemory 设 32MB 以内配 allkeys-lru，否则 OOM 会连带把面板拖死"
+    },
+    {
+      "label": "安全提示",
+      "hint": "只允许改白名单配置：datadir/bind/protected-mode 不在列表里，改了容易让实例起不来"
+    }
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": [
+    "redis"
+  ],
+  "probe": {
+    "files": [
+      "{{confdir}}/plugins/redis.env"
+    ]
+  },
+  "panel": {
+    "tabs": [
+      {
+        "id": "redis",
+        "label": "Redis",
+        "ui": "ui/index.html"
+      }
+    ]
+  },
+  "install": {
+    "kind": "cmd",
+    "cmd": [
+      [
+        "{{prefix}}/plugins/redis/run.sh",
+        "install",
+        "P_HOST={{host}}",
+        "P_PORT={{port}}",
+        "P_PASSWORD={{password}}"
+      ]
+    ],
+    "form": [
+      {
+        "key": "host",
+        "type": "text",
+        "label": "Redis 地址",
+        "default": "127.0.0.1"
+      },
+      {
+        "key": "port",
+        "type": "number",
+        "label": "端口",
+        "default": 6379,
+        "min": 1,
+        "max": 65535
+      },
+      {
+        "key": "password",
+        "type": "password",
+        "label": "密码（留空 = 不认证）",
+        "default": ""
+      }
+    ],
+    "hint": "没装 redis-cli 时安装会尝试 apt install redis-server（约 30MB）。密码走 REDISCLI_AUTH，不进命令行。"
+  },
+  "settings": {
+    "kind": "apply",
+    "form_ref": "install",
+    "file": "{{confdir}}/plugins/redis.env"
+  },
+  "actions": [],
+  "services": [
+    {
+      "unit": "redis-server",
+      "label": "Redis"
+    }
+  ],
+  "logs": [],
+  "api": {
+    "status": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "status"
+      ],
+      "timeout": 30,
+      "desc": "实例状态"
+    },
+    "keys": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "keys"
+      ],
+      "timeout": 40,
+      "desc": "SCAN 浏览键"
+    },
+    "key_get": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "key_get"
+      ],
+      "timeout": 40,
+      "desc": "读取键值"
+    },
+    "key_set": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "key_set"
+      ],
+      "timeout": 40,
+      "desc": "写 string 键"
+    },
+    "key_del": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "key_del"
+      ],
+      "timeout": 40,
+      "desc": "删除键（确认词 DELETE）"
+    },
+    "slowlog": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "slowlog"
+      ],
+      "timeout": 30,
+      "desc": "慢日志"
+    },
+    "config": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "config"
+      ],
+      "timeout": 40,
+      "desc": "读取白名单配置"
+    },
+    "save_config": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "save_config"
+      ],
+      "timeout": 60,
+      "desc": "修改配置"
+    },
+    "set_password": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "set_password"
+      ],
+      "timeout": 60,
+      "desc": "修改连接密码"
+    },
+    "flush": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "flush"
+      ],
+      "timeout": 60,
+      "desc": "清库（确认词=库号）"
+    },
+    "svc": {
+      "cmd": [
+        "python3",
+        "{{prefix}}/plugins/redis/api.py",
+        "svc"
+      ],
+      "timeout": 90,
+      "desc": "启动/停止/重启"
+    }
+  }
+}
