@@ -45,7 +45,7 @@
 三条硬约束：
 
 1. **不依赖别人的东西**：内核可走自己的公开镜像或离线目录，默认源只是「官方上游」这个选项。
-2. **内存优先**：面板单文件标准库实现；业务进程按需启停；不常驻插件进程。
+2. **内存优先**：面板只用标准库、按层拆成 4 个文件（不改依赖）；业务进程按需启停；不常驻插件进程。
 3. **不写死**：菜单、服务、日志、安装表单全部由插件清单声明，面板不认识具体插件。
 
 ---
@@ -113,12 +113,12 @@ ams sub           # 订阅地址
 ```bash
 ams bins list                                     # 看每个内核二进制是否就位
 ams bins stage --source offline --require xray    # 只放真正需要的那个
-ams apply --protocols vlpt --source custom        # 指定源部署
+ams deploy --protocols vlpt --source custom        # 指定源部署
 ```
 
 - 清单单一真源：`lib/binaries.tsv`（`id / section / relpath / arch / mirror_name / sha256`）。
 - `sha256` 填了就**强制校验**；留空时读同目录 `xxx.sha256`；都没有则告警继续。
-- `apply` 按协议引擎只取需要的二进制（选 Argo 才要 cloudflared），缺文件直接失败，**不回退上游**。
+- `deploy` 按协议引擎只取需要的二进制（选 Argo 才要 cloudflared），缺文件直接失败，**不回退上游**。
 - 官方公开镜像：`https://github.com/zhangsen0/ams-server-services/releases/download/bins-v1`
   （xray / sing-box / cloudflared / EasyTier 的 amd64 + arm64，附 `.sha256`）。
 
@@ -165,7 +165,7 @@ ams apply --protocols vlpt --source custom        # 指定源部署
 |---|---|
 | `probe` | 判断插件是否已安装（文件 / 配置键 / 节点探测） |
 | `panel.tabs` | 注册顶栏页签 |
-| `install` | 安装向导：`kind`（`apply` / `easytier` / `cmd`）、`form` 表单、`sources` 允许的内核源、`preset` |
+| `install` | 安装向导：`kind`（`deploy` / `easytier` / `cmd`）、`form` 表单、`sources` 允许的内核源、`preset` |
 | `settings` | 装后参数：`file` + `form` + `reload`，复用同一个表单渲染器 |
 | `requires` / `conflicts` | **安装前强校验**：缺依赖或冲突已装直接拒绝（按钮置灰 + 400） |
 | `capabilities` | 能力清单，安装确认框与卡片上直接展示 |
@@ -267,7 +267,7 @@ awk -F'\t' '$1!~/^#/{printf "%-6s %-34s %s\n",$1,$2,$5}' lib/protocols.tsv
 - 所有节点端口都要在服务商 / 防火墙放行；NAT 小鸡必须用商家映射的端口。
 - Hysteria2 走 **UDP**；其余默认 TCP。
 - Argo 隧道不需要放行入站端口，但会多一个 cloudflared 进程（15–25MB）。
-- EasyTier 管理页已并入面板，**不再单独监听端口**（`--etmgr-port` 仅为兼容保留）。
+- EasyTier 管理页已并入面板，**不单独监听端口**（数据层 `panel/relay.py`）。
 
 详见 [docs/protocols.md](docs/protocols.md)、[docs/easytier.md](docs/easytier.md)。
 
@@ -303,11 +303,11 @@ bash tools/smoke.sh
 ```bash
 ams                                # 不带参数：节点 + 服务 + 面板地址
 ams help [命令]                    # 分组帮助，如 ams help deploy
-ams status | st                    # 节点 + 服务 + 内存
+ams status                         # 节点 + 服务 + 内存
 
 # 节点
 ams deploy --protocols vlpt,hypt --port vlpt=29401 --port hypt=29400 --name hk
-ams deploy --dry-run ...           # 只打印将执行的 argosbx 命令（等价 ams apply）
+ams deploy --dry-run ...           # 只打印将执行的 argosbx 命令，不动系统
 ams nodes / ams sub                # 分享链接 / 订阅地址
 
 # 服务
@@ -345,7 +345,7 @@ ams uninstall --purge              # 再删 /opt/ams
 > 1.12.0 起命令按用途分组（`deploy` / `panel` / `et` / `rm`），不带参数直接看状态。
 
 > 1.12.1 起安装时按本机 systemd 版本裁剪单元指令（CentOS 7 / systemd 219 不再刷 `Unknown lvalue`，`lib/unit-compat.sh`）。
-> 旧写法 `apply`、`panel-port`、`easytier-install`、`easytier-remove`、`nodes-remove`、
+> 旧写法 `deploy`、`panel-port`、`et install`、`easytier-remove`、`nodes-remove`、
 > `argo-remove`、`warp-remove` 全部保留为兼容别名（面板与插件内部仍在使用），不会失效。
 
 ---
@@ -353,7 +353,7 @@ ams uninstall --purge              # 再删 /opt/ams
 ## 九、路径与目录
 
 ```text
-/opt/ams/                    程序：bin/ams、panel/panel.py、lib/*、plugins/*、vendor/argosbx、extras/easytier
+/opt/ams/                    程序：bin/ams、panel/*、lib/*、plugins/*、vendor/argosbx、extras/easytier
 /opt/ams/lib/binaries.tsv    内核清单（含 sha256）
 /etc/ams/panel.env           面板配置（600）
 /etc/ams/nodes.env           节点配置（600）
@@ -372,13 +372,18 @@ bin/ams                     CLI：部署、状态、日志、订阅、内核源�
 lib/protocols.tsv           协议单一真源
 lib/binaries.tsv            内核二进制清单（id/relpath/arch/镜像名/sha256）
 lib/easytier-install.sh     EasyTier 安装逻辑
-panel/panel.py              单文件管理面板（插件宿主 + 内核源设置）
+panel/panel.py              面板 HTTP 层：路由、鉴权、页面渲染入口
+panel/core.py               基础层：路径/配置常量 + 工具函数
+panel/ui.py                 前端：登录页与单页应用（纯静态字符串）
+panel/relay.py              EasyTier 数据层：配置、TOML 映射、参数生成
 plugins/<id>/plugin.json    插件清单
-extras/easytier/            中继包装：etctl / run-core.sh / etmgr 数据层
+extras/easytier/            中继控制：etctl / run-core.sh
 systemd/                    ams-panel.service、et.service
 vendor/argosbx/             原样集成的 argosbx（GPL-3.0）
-tools/test-sources.sh       内核源单元测试
 tools/smoke.sh              面板接口冒烟
+tools/test-cli.sh           CLI 命令树与错误路径
+tools/test-plugins.sh       插件清单与脚本自检
+tools/test-sources.sh       内核源单元测试
 config/                     env 样例
 docs/                       protocols / panel / memory / easytier / plugins / sources
 ```

@@ -4,7 +4,7 @@
 #
 #  目标：128M 内存起的 VPS / NAT 小鸡
 #  组成：argosbx 原生内核（Xray + Sing-box）+ 轻量管理面板
-#        + 可选 EasyTier 中继（core；管理页已并入面板，不再单独开端口）
+#        + 可选 EasyTier 中继（core；管理入口在面板 EasyTier 页）
 #  不安装：宝塔面板、gost、watchdog、Docker、数据库
 #
 #  默认只安装管理面板；节点按需再装：
@@ -72,7 +72,6 @@ usage() {
   --easytier            额外安装 EasyTier 中继 core（管理入口在面板 EasyTier 页）
   --no-easytier         不安装 EasyTier 中继（默认）
   --et-port PORT        EasyTier 中继端口（默认 30168，TCP+UDP）
-  --etmgr-port PORT     已废弃（etmgr 不再单独监听端口，保留仅为兼容旧脚本）
   --dry-run             只校验参数并打印摘要，不安装
   -h, --help            显示帮助
 
@@ -293,7 +292,6 @@ DEPS_ONLY=0
 EASYTIER=0
 ET_EXPLICIT=0
 ET_PORT="${ET_PORT:-30168}"
-ETMGR_PORT="${ETMGR_PORT:-30291}"
 ET_RPC_PORT="${ET_RPC_PORT:-15888}"
 ET_VERSION="${ET_VERSION:-}"
 NAME_PREFIX=""
@@ -347,7 +345,6 @@ while [[ $# -gt 0 ]]; do
         --easytier) EASYTIER=1; ET_EXPLICIT=1; shift ;;
         --no-easytier) EASYTIER=0; ET_EXPLICIT=1; shift ;;
         --et-port) ET_PORT="${2:-}"; ET_EXPLICIT=1; shift 2 ;;
-        --etmgr-port) ETMGR_PORT="${2:-}"; ET_EXPLICIT=1; shift 2 ;;
         --dry-run) DRY=1; INTERACTIVE=0; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "未知参数：$1" ;;
@@ -392,9 +389,8 @@ if [[ -f "$ET_ENV" ]]; then
     if (( ET_EXPLICIT == 0 )); then
         EASYTIER=1
         ET_PORT="$(awk -F= '$1=="ET_PORT"{print $2}' "$ET_ENV" | tr -d "\"'" || true)"
-        ETMGR_PORT="$(awk -F= '$1=="ETMGR_PORT"{print $2}' "$ET_ENV" | tr -d "\"'" || true)"
         ET_RPC_PORT="$(awk -F= '$1=="ET_RPC_PORT"{print $2}' "$ET_ENV" | tr -d "\"'" || true)"
-        ET_PORT="${ET_PORT:-30168}"; ETMGR_PORT="${ETMGR_PORT:-30291}"; ET_RPC_PORT="${ET_RPC_PORT:-15888}"
+        ET_PORT="${ET_PORT:-30168}"; ET_RPC_PORT="${ET_RPC_PORT:-15888}"
     fi
 fi
 
@@ -419,16 +415,15 @@ mapfile -t ALL_KEYS < <(table_keys)
 
 if (( INTERACTIVE )); then
     echo
-    echo "可部署节点："
+    echo "可部署节点（回车 = 只装面板）："
     i=1
     for k in ${ALL_KEYS[@]+"${ALL_KEYS[@]}"}; do
         mark=""
-        [[ "$(awk -F'\t' -v k="$k" '$1==k {print $6}' "$TABLE")" == "1" ]] && mark="（推荐）"
-        printf '  %2d) %-32s 端口 %s%s\n' "$i" "$(label_of "$k")" "$(default_port_of "$k")" "$mark"
+        [[ "$(awk -F'\t' -v k="$k" '$1==k {print $6}' "$TABLE")" == "1" ]] && mark="  推荐"
+        printf '  %2d) %-30s %5s%s\n' "$i" "$(label_of "$k")" "$(default_port_of "$k")" "$mark"
         i=$((i+1))
     done
-    echo
-    read -r -p "选择节点编号（逗号分隔，回车=不装节点，仅面板）：" sel || true
+    read -r -p "选择节点编号（逗号分隔）：" sel || true
     if [[ -n "${sel// /}" ]]; then
         PROTOCOLS=""
         IFS=', ' read -r -a picks <<<"$sel"
@@ -443,39 +438,11 @@ if (( INTERACTIVE )); then
         done
     fi
 
-    read -r -p "安装管理面板？[Y/n]：" yn || true
-    [[ "$yn" =~ ^[Nn] ]] && PANEL=0
-    if (( PANEL )); then
-        read -r -p "面板端口（回车=${PANEL_PORT}）：" pp || true
-        PANEL_PORT="${pp:-$PANEL_PORT}"
-    fi
+    read -r -p "面板端口（回车=${PANEL_PORT}）：" pp || true
+    PANEL_PORT="${pp:-$PANEL_PORT}"
 
-    if [[ -n "${PROTOCOLS// /}" ]]; then
-        read -r -p "启用 Argo 隧道？[y/N]：" yn || true
-        if [[ "$yn" =~ ^[Yy] ]]; then
-            for k in $PROTOCOLS; do
-                case "$k" in vmpt|vwpt|vxpt) ARGO_KEY="$k"; break ;; esac
-            done
-            [[ -n "$ARGO_KEY" ]] || die "Argo 需要先选择 vmpt / vwpt / vxpt 之一"
-            read -r -p "固定隧道域名（留空=临时隧道）：" ARGO_DOMAIN || true
-            if [[ -n "$ARGO_DOMAIN" ]]; then
-                read -r -p "固定隧道 Token：" ARGO_TOKEN || true
-            fi
-        else
-            ARGO_KEY=""; ARGO_DOMAIN=""; ARGO_TOKEN=""
-        fi
-    fi
-
-    read -r -p "启用 WARP 出站？[y/N]：" yn || true
-    if [[ "$yn" =~ ^[Yy] ]]; then
-        WARP_VAL="sx"
-    else
-        WARP_VAL=""
-    fi
-
-    echo
-    echo "EasyTier 中继（可选，额外占用 50–80MB，128M 机器不建议与节点同机）"
-    read -r -p "安装 EasyTier 中继？[y/N]（管理入口在面板 EasyTier 页，不单独开端口）：" yn || true
+    echo "EasyTier 中继额外占用 50-80MB，128M 机器不建议与节点同机。"
+    read -r -p "安装 EasyTier 中继？[y/N]：" yn || true
     if [[ "$yn" =~ ^[Yy] ]]; then
         EASYTIER=1
         read -r -p "  中继端口（回车=${ET_PORT}，TCP+UDP）：" v || true
@@ -483,6 +450,7 @@ if (( INTERACTIVE )); then
     else
         EASYTIER=0
     fi
+    echo "提示：Argo / WARP 用命令行开启（--argo vmpt --warp sx）"
 fi
 
 PROTOCOLS="${PROTOCOLS:-}"
@@ -506,31 +474,15 @@ if [[ -n "$PORT_LIST" ]]; then
 fi
 
 declare -A FINAL_PORT=()
-if (( INTERACTIVE )); then
-    echo
-    echo "端口配置（直接回车用默认值）："
-    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
-        def="${PORT_MAP[$k]:-$(default_port_of "$k")}"
-        while :; do
-            read -r -p "  $(label_of "$k") [$k] 端口（默认 $def）：" p || true
-            p="${p:-$def}"
-            if ! valid_port "$p"; then echo "    端口无效"; continue; fi
-            dup=""
-            for kk in "${!FINAL_PORT[@]}"; do [[ "${FINAL_PORT[$kk]}" == "$p" ]] && dup="$kk"; done
-            [[ -n "$dup" ]] && { echo "    已被 $dup 占用"; continue; }
-            FINAL_PORT["$k"]="$p"; break
-        done
-    done
-else
-    declare -A used=()
-    for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
-        p="${PORT_MAP[$k]:-$(default_port_of "$k")}"
-        valid_port "$p" || die "协议 $k 端口无效：$p"
-        [[ -n "${used[$p]:-}" ]] && die "端口 $p 重复（${used[$p]} 与 $k）"
-        used[$p]="$k"
-        FINAL_PORT["$k"]="$p"
-    done
-fi
+declare -A _used=()
+for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
+    p="${PORT_MAP[$k]:-$(default_port_of "$k")}"
+    valid_port "$p" || die "协议 $k 端口无效：$p"
+    [[ -n "${_used[$p]:-}" ]] && die "端口 $p 重复（${_used[$p]} 与 $k）"
+    _used[$p]="$k"
+    FINAL_PORT["$k"]="$p"
+done
+unset _used
 
 # 占用检查：默认只提示（可能是本机旧进程，apply 前会清理）；--auto 自动让位
 for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do
@@ -609,7 +561,11 @@ echo "  Argo 隧道: ${ARGO_KEY:-关闭}"
 echo "  WARP 出站: ${WARP_VAL:-关闭}"
 echo "  EasyTier 中继: $([[ $EASYTIER == 1 ]] && echo "端口 $ET_PORT（TCP+UDP），管理页在面板 EasyTier 页" || echo 不安装)"
 (( ${#SEL_KEYS[@]} )) && echo "  UUID: $UUID_ARG"
-echo "  内核源: ${KERNEL_SOURCE:-$( [[ -f /etc/ams/sources.env ]] && awk -F= '$1=="AMS_SOURCE_DEFAULT"{gsub(/[\047\"]/,"",$2);print $2}' /etc/ams/sources.env || echo upstream )}"
+SRC_SHOW="${KERNEL_SOURCE:-}"
+if [[ -z "$SRC_SHOW" && -f /etc/ams/sources.env ]]; then
+    SRC_SHOW="$(awk -F= '$1=="AMS_SOURCE_DEFAULT"{print $2}' /etc/ams/sources.env | tr -d "\"'")"
+fi
+echo "  内核源: ${SRC_SHOW:-upstream}"
 echo "========================================="
 if (( INTERACTIVE )); then
     read -r -p "确认安装？[Y/n]：" ok || true
@@ -644,8 +600,7 @@ install -m 0644 "$SRC/lib/easytier-install.sh" "$PREFIX/lib/easytier-install.sh"
 install -m 0644 "$SRC/lib/binaries.tsv" "$PREFIX/lib/binaries.tsv"
 install -m 0644 "$SRC/lib/subtunnel.py" "$PREFIX/lib/subtunnel.py"
 install -m 0644 "$SRC/lib/accel.sh" "$PREFIX/lib/accel.sh"
-rm -f "$PREFIX/lib/gh_fetch.sh"   # 1.6.0 起只支持公开仓库，清掉旧版遗留
-install -m 0644 "$SRC/panel/panel.py" "$PREFIX/panel/panel.py"
+cp -a "$SRC/panel/." "$PREFIX/panel/"   # panel.py + core.py + ui.py + relay.py
 install -m 0644 "$SRC"/systemd/*.service "$PREFIX/systemd/"
 install -m 0644 "$SRC/VERSION" "$PREFIX/VERSION"
 install -m 0644 "$SRC/vendor/argosbx/argosbx.sh" "$PREFIX/vendor/argosbx/argosbx.sh"
@@ -664,15 +619,13 @@ done
 find "$PREFIX/plugins" -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod 0755 {} + 2>/dev/null || true
 find "$PREFIX/plugins" -type f -name 'plugin.json' -exec chmod 0644 {} + 2>/dev/null || true
 
-# EasyTier 管理组件常驻安装（面板里的 EasyTier 页签靠它工作；
-# 真正的 easytier-core 二进制仍按需安装：面板按钮或 ams easytier-install）
+# EasyTier 控制脚本常驻安装（面板 EasyTier 页靠 relay.py + etctl 工作）；
+# easytier-core 二进制仍按需安装：面板按钮或 ams et install
 install -d -m 0755 "$PREFIX/extras/easytier" "$PREFIX/easytier"
-for f in etctl run-core.sh start.sh stop.sh status.sh; do
+for f in etctl run-core.sh; do
     install -m 0755 "$SRC/extras/easytier/$f" "$PREFIX/extras/easytier/$f"
     install -m 0755 "$SRC/extras/easytier/$f" "$PREFIX/easytier/$f"
 done
-install -m 0644 "$SRC/extras/easytier/etmgr.py" "$PREFIX/extras/easytier/etmgr.py"
-install -m 0644 "$SRC/extras/easytier/etmgr.py" "$PREFIX/easytier/etmgr.py"
 
 # ---------- EasyTier 中继（可选） ----------
 if (( EASYTIER )); then
@@ -682,8 +635,9 @@ if (( EASYTIER )); then
 fi
 
 # ---------- 部署节点（默认不装，仅面板） ----------
-if [[ -n "$PROTOCOLS" ]]; then
-    APPLY=(apply --protocols "$PROTOCOLS" --uuid "$UUID_ARG")
+if (( ${#SEL_KEYS[@]} )); then
+    PROTO_LIST="${SEL_KEYS[*]}"
+    APPLY=(deploy --protocols "$PROTO_LIST" --uuid "$UUID_ARG")
     [[ -n "$KERNEL_SOURCE" ]] && APPLY+=(--source "$KERNEL_SOURCE")
     for k in ${SEL_KEYS[@]+"${SEL_KEYS[@]}"}; do APPLY+=(--port "$k=${FINAL_PORT[$k]}"); done
     [[ -n "$NAME_PREFIX" ]] && APPLY+=(--name "$NAME_PREFIX")
@@ -694,7 +648,7 @@ if [[ -n "$PROTOCOLS" ]]; then
     "$PREFIX/bin/ams" "${APPLY[@]}"
 else
     log "未选择节点：跳过 argosbx 部署，仅安装管理面板"
-    log "之后可随时补装：ams apply --protocols vlpt,hypt"
+    log "之后可随时补装：ams deploy --protocols vlpt,hypt"
 fi
 
 # ---------- 面板 ----------
@@ -761,9 +715,9 @@ EOF
         log "无 systemd，使用 nohup 启动面板"
         install -d -m 0755 /var/log/ams
         # 先停旧进程，避免端口占用/双实例
-        pkill -f "$PREFIX/panel/panel.py" 2>/dev/null || true
+        pkill -f "$PREFIX/panel/panel[.]py" 2>/dev/null || true
         for _ in 1 2 3 4 5; do
-            pgrep -f "$PREFIX/panel/panel.py" >/dev/null 2>&1 || break
+            pgrep -f "$PREFIX/panel/panel[.]py" >/dev/null 2>&1 || break
             sleep 1
         done
         # 面板自己读 $PANEL_ENV；不 source，避免哈希里的 $ 被 shell 展开
@@ -795,7 +749,7 @@ fi
 # ---------- 收尾 ----------
 echo
 printf "${G}========== 安装完成 ==========${N}\n"
-if [[ -n "$PROTOCOLS" ]]; then
+if (( ${#SEL_KEYS[@]} )); then
     echo "节点入口："
     "$PREFIX/bin/ams" nodes || true
     echo
@@ -812,7 +766,7 @@ if (( PANEL )); then
     echo "本地自检：$([[ ${PANEL_FAIL:-0} == 1 ]] && echo "失败，查看 /var/log/ams/panel.log" || echo "通过（/login 有响应）")"
     echo
 fi
-echo "常用命令：ams status | ams logs xr | ams start all | ams nodes"
+echo "常用命令：ams status | ams deploy | ams nodes | ams logs xr | ams start all"
 echo
 warn "如果服务商只放行固定端口，请先把上面用到的 TCP/UDP 端口在服务商面板放行。"
 warn "128M 机器建议只保留 2-3 个协议；Argo/WARP 会增加 20-40MB 内存。"

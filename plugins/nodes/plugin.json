@@ -159,7 +159,8 @@
       "cmd": [
         [
           "{{ams}}",
-          "nodes-remove",
+          "rm",
+          "nodes",
           "--yes"
         ]
       ],

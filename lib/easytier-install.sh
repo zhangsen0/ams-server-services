@@ -1,29 +1,21 @@
 #!/usr/bin/env bash
-# EasyTier 中继安装逻辑（由 install.sh source）
-# 依赖调用方提供的变量：PREFIX CONF_DIR ET_ENV ET_PORT ETMGR_PORT ET_RPC_PORT
+# EasyTier 中继安装逻辑（由 install.sh / bin/ams 调用）
+# 依赖调用方提供的变量：PREFIX CONF_DIR ET_ENV ET_PORT ET_RPC_PORT
 #                        ET_VERSION PANEL_PORT PUBLIC_IP SRC
 #                        log warn die
 
-et_write_conf() {
-    python3 - "$1" "$ET_PORT" "$ETMGR_PORT" "$ET_RPC_PORT" "${PUBLIC_IP:-}" "$2" <<'PY'
+et_write_conf() { # $1=ET_HOME
+    python3 - "$1" "$ET_PORT" "$ET_RPC_PORT" "${PUBLIC_IP:-}" <<'PY'
 import json, os, sys
-home, port, mgr, rpc, pub = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
-pw_sha = sys.argv[6] if len(sys.argv) > 6 else ""
-conf_path = os.path.join(home, "etmgr.json")
+home, port, rpc, pub = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+path = os.path.join(home, "relay.json")
 conf = {}
-if os.path.exists(conf_path):
+if os.path.exists(path):
     try:
-        with open(conf_path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             conf = json.load(f)
     except Exception:
         conf = {}
-conf.setdefault("listen_host", "0.0.0.0")
-conf["listen_port"] = mgr
-conf.setdefault("auth", {})
-conf["auth"]["username"] = "admin"
-if pw_sha:
-    conf["auth"]["password_sha256"] = pw_sha
-    conf["auth"].pop("password", None)
 conf.setdefault("node", {})
 n = conf["node"]
 n["hostname"] = n.get("hostname") or "ams-relay-01"
@@ -47,11 +39,11 @@ if pub:
             conf["public_domain"] = pub
     else:
         conf["public_ip"] = pub
-tmp = conf_path + ".tmp"
+tmp = path + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
     json.dump(conf, f, indent=2, ensure_ascii=False)
-os.replace(tmp, conf_path)
-os.chmod(conf_path, 0o600)
+os.replace(tmp, path)
+os.chmod(path, 0o600)
 PY
 }
 
@@ -165,19 +157,14 @@ UNZIP
 
 install_easytier() {
     local ET_HOME="$PREFIX/easytier"
-    local ET_PASS ET_HASH
 
-    log "安装 EasyTier 中继：端口 $ET_PORT/TCP+UDP（管理入口在 ams 面板 EasyTier 页，不再单独开端口）"
+    log "安装 EasyTier 中继：端口 $ET_PORT/TCP+UDP（管理入口在 ams 面板 EasyTier 页）"
     install -d -m 0755 "$ET_HOME" "$ET_HOME/bin" "$ET_HOME/data" "$ET_HOME/logs"
     install -m 0755 "$SRC/extras/easytier/etctl"       "$ET_HOME/etctl"
     install -m 0755 "$SRC/extras/easytier/run-core.sh" "$ET_HOME/run-core.sh"
-    install -m 0644 "$SRC/extras/easytier/etmgr.py"    "$ET_HOME/etmgr.py"
     ln -sfn "$ET_HOME/etctl" /usr/local/bin/etctl
 
     et_fetch_binaries "$ET_HOME"
-
-    ET_PASS="${AMS_ETMGR_PASS:-$(openssl rand -hex 8)}"
-    ET_HASH="$(printf 'etmgr:%s' "$ET_PASS" | sha256sum | awk '{print $1}')"
 
     install -d -m 0700 "$CONF_DIR"
     umask 077
@@ -185,21 +172,14 @@ install_easytier() {
 ET_HOME=$ET_HOME
 ET_PORT=$ET_PORT
 ET_RPC_PORT=$ET_RPC_PORT
-ETMGR_USER=admin
-ETMGR_PASS_SHA256=$ET_HASH
-AMS_PANEL_PORT=$PANEL_PORT
 EOF
     chmod 600 "$ET_ENV"
-    # 1.11.0 起 etmgr 不再单独监听端口，清掉老版本写下的 ETMGR_PORT
-    sed -i '/^ETMGR_PORT=/d' "$ET_ENV"
-    et_write_conf "$ET_HOME" "$ET_HASH"
+    et_write_conf "$ET_HOME"
 
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-        # etmgr 管理页由 ams 面板内置，不再单独起服务/占端口
         [[ -f "$SRC/lib/unit-compat.sh" ]] && . "$SRC/lib/unit-compat.sh"
         unit_filter <"$SRC/systemd/et.service" | sed "s|/opt/ams|$PREFIX|g" >/etc/systemd/system/et.service
         chmod 0644 /etc/systemd/system/et.service
-        rm -f /etc/systemd/system/etmgr.service
         systemctl daemon-reload
         systemctl enable et >/dev/null 2>&1 || true
         systemctl restart et
@@ -207,14 +187,14 @@ EOF
         systemctl is-active --quiet et || warn "et 未启动，查看：journalctl -u et -n 30"
     else
         log "无 systemd，使用 nohup 运行 EasyTier"
-        "$ET_HOME/etctl" start core || warn "EasyTier 启动失败"
+        "$ET_HOME/etctl" start || warn "EasyTier 启动失败"
     fi
 
     {
         echo
         echo "EasyTier 中继"
         echo "  中继端口: ${ET_PORT} (TCP+UDP)"
-        echo "  管理入口: ams 面板 → EasyTier 页（etmgr 不再单独开端口）"
+        echo "  管理入口: ams 面板 → EasyTier 页"
         echo "  客户端接入: etctl args，或面板 EasyTier 页「接入模板」"
     } >>/root/ams-panel.txt
 }

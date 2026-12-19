@@ -39,7 +39,7 @@ vmpt 29404  Vmess-ws                  Sing-box
 1. 端口 1–65535，所有已选协议之间不能重复。
 2. NAT 小鸡必须使用服务商已映射的端口，否则本机监听正常但公网不通。
 3. Hysteria2 / Tuic / xhttp-tls-UDP 是 UDP，记得放行 UDP。
-4. 改端口用 `ams apply --port key=端口` 或面板「部署」页；改完会自动重建配置并重启内核。
+4. 改端口用 `ams deploy --port key=端口` 或面板「部署」页；改完会自动重建配置并重启内核。
 
 ## 需要域名 / 证书的协议
 

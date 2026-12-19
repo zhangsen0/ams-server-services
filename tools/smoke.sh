@@ -20,6 +20,7 @@ trap cleanup EXIT
 
 mkdir -p "$TMP/home" "$TMP/conf" "$TMP/log" "$TMP/prefix" "$TMP/conf/plugins"
 cp -a "$SRC/plugins" "$TMP/prefix/plugins"
+cp -a "$SRC/panel" "$TMP/prefix/panel"
 cp -a "$SRC/VERSION" "$TMP/prefix/VERSION"
 cp -a "$SRC/lib" "$TMP/prefix/lib"
 cp -a "$SRC/bin" "$TMP/prefix/bin"
@@ -305,7 +306,6 @@ sb3=$(api_get /api/settings | json "d.get('sub_base','x')")
 
 # ---- 插件自带 API：EasyTier 官方 TOML 反向解析到表单 ----
 mkdir -p "$TMP/prefix/easytier/bin" "$TMP/prefix/easytier/data"
-cp -a "$SRC/extras/easytier/etmgr.py" "$TMP/prefix/easytier/etmgr.py"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/prefix/easytier/bin/easytier-core"
 chmod 0755 "$TMP/prefix/easytier/bin/easytier-core"
 printf "ET_PORT=11010\n" > "$TMP/conf/easytier.env"

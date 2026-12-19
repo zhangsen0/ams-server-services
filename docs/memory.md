@@ -21,7 +21,7 @@
 
 ## systemd 保护
 
-`ams apply` 会写：
+`ams deploy` 会写：
 
 ```text
 /etc/systemd/system/xr.service.d/ams-memory.conf
@@ -86,7 +86,7 @@ dmesg | grep -i -E 'oom|killed process'
 journalctl -u sb -n 80 --no-pager
 ```
 
-如果是配置错误，`ams apply` 重新生成；如果是内存被 `MemoryMax` 卡住，降低协议数。
+如果是配置错误，`ams deploy` 重新生成；如果是内存被 `MemoryMax` 卡住，降低协议数。
 
 **面板打开慢**
 

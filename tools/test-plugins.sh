@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 插件清单与脚本自检（不写系统目录、不联网）：
-#   1) 22 个插件 manifest 合法、id 与目录一致、capabilities / install 命令齐全
+#   1) 21 个插件 manifest 合法、id 与目录一致、capabilities / install 命令齐全
 #   2) run.sh / tick.py 语法检查
 #   3) settings 表单键都有对应 P_<KEY> 环境变量
 #   4) 每个插件 status 可执行且退出码 0
@@ -24,7 +24,8 @@ bad() { echo "FAIL $*"; fail=1; }
 
 mapfile -t IDS < <(cd "$SRC/plugins" && ls -d */ | sed 's:/$::' | grep -v '^_' | sort)
 mans_all=" ${IDS[*]} "
-[[ "${#IDS[@]}" -eq 22 ]] && echo "ok   插件数量 22" || bad "插件数量 ${#IDS[@]}（期望 22）"
+WANT_PLUGINS=21   # 增删插件目录时同步改这里
+[[ "${#IDS[@]}" -eq $WANT_PLUGINS ]] && echo "ok   插件数量 $WANT_PLUGINS" || bad "插件数量 ${#IDS[@]}（期望 $WANT_PLUGINS）"
 
 for pid in "${IDS[@]}"; do
     man="$SRC/plugins/$pid/plugin.json"

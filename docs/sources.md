@@ -83,12 +83,12 @@ EasyTier 例外：先找稳定名 `easytier-linux-<arch>.zip`，找不到再退�
 ```bash
 ams bins list                                  # 看每个二进制是否就位
 ams bins stage --source offline --require xray # 从离线目录放 xray（其它不动）
-ams apply --protocols vlpt --source custom     # 指定源部署
+ams deploy --protocols vlpt --source custom     # 指定源部署
 install.sh --auto --source offline             # 安装期全离线
 install.sh --source-custom https://example.com/bins
 ```
 
-`apply` 会按所选协议的引擎只 stage 真正需要的二进制（xray / sing-box，选 Argo 才要 cloudflared），缺文件直接失败，不会回退联网。
+`deploy` 会按所选协议的引擎只 stage 真正需要的二进制（xray / sing-box，选 Argo 才要 cloudflared），缺文件直接失败，不会回退联网。
 
 ## 升级也走同一个源（1.11.0）
 

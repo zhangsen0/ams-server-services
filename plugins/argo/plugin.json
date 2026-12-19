@@ -56,7 +56,8 @@
       "cmd": [
         [
           "{{ams}}",
-          "argo-remove",
+          "rm",
+          "argo",
           "--yes"
         ]
       ],

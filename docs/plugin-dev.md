@@ -229,7 +229,7 @@ plugins/<id>/
 | `kind` | 用途 | 面板行为 |
 |---|---|---|
 | `cmd` | 自定义脚本 | 把 `{{key}}` 替换成表单值，逐个 argv 执行，返回输出 |
-| `apply` | 节点类 | 表单转 `ams apply` payload，走统一 job 与实时日志 |
+| `deploy` | 节点类 | 表单转 `ams deploy` payload，走统一 job 与实时日志 |
 | `easytier` | EasyTier 中继 | 取 `et_port` 调中继安装流程 |
 
 新插件一律用 `cmd`。
@@ -353,7 +353,7 @@ env_save "$ENVF" P_PORT "$port" P_TOKEN "$(kv token)"
 ```json
 "api": {
   "toml_parse": {
-    "cmd": ["python3", "{{prefix}}/easytier/etmgr.py", "--toml-parse"],
+    "cmd": ["python3", "{{prefix}}/panel/relay.py", "--toml-parse"],
     "timeout": 20,
     "desc": "官方 TOML 反向解析为表单字段"
   }
@@ -376,7 +376,7 @@ POST /api/plugin/api
   面板核心零改动；
 - 未安装的插件接口一律 400（`probe` 判定），避免调用到半装状态。
 
-参考实现：`plugins/easytier/plugin.json` 的 `toml_parse` → `extras/easytier/etmgr.py --toml-parse`
+参考实现：`plugins/easytier/plugin.json` 的 `toml_parse` → `panel/relay.py --toml-parse`
 （stdin 收 `{"toml": "..."}`，stdout 回 `{"node": {...}, "unmapped": [...], "warnings": [...]}`）。
 
 ---
@@ -522,7 +522,7 @@ bash tools/smoke.sh          # 改过 panel.py 必须跑
 
 ## 8.2 隧道节点（ws/CDN 域名）
 
-服务器 IP 被墙时，用 Cloudflare 隧道把节点暴露到一个域名：`ams apply --cdnym ws.example.com`
+服务器 IP 被墙时，用 Cloudflare 隧道把节点暴露到一个域名：`ams deploy --cdnym ws.example.com`
 （面板「节点 → 参数 → ws/CDN 回源域名」同义）。
 
 - `cdnym` 传给 argosbx 作 CDN Host；`ams` 在部署完成后调用 `lib/subtunnel.py`

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ams - 小内存服务器节点/面板统一入口
 # 用法：ams [命令]  —— 不带参数看状态；ams help 看全部命令
+# 命令树是唯一入口，不保留历史别名（1.13.0 起）
 set -Eeuo pipefail
 
 PREFIX="${AMS_PREFIX:-/opt/ams}"
@@ -602,10 +603,9 @@ cmd_status() {
         any=1
         printf '%-7s %-32s %-10s %s\n' "$key" "$(label_of "$key")" "$port" "已配置"
     done
-    (( any )) || echo "（尚未部署节点，运行 ams apply）"
+    (( any )) || echo "（尚未部署节点，运行 ams deploy）"
     echo "------------------------------------------------------------"
     local svc state units=(xr sb argo ams-panel)
-    # etmgr 管理页已并入 ams 面板，不再单独作为服务出现
     [[ -f "$ET_ENV_FILE" ]] && units+=(et)
     for svc in "${units[@]}"; do
         if has_systemd; then
@@ -619,7 +619,6 @@ cmd_status() {
                 argo)      pat="$AGS_HOME/cloudflared" ;;
                 ams-panel) pat="$PREFIX/panel/panel[.]py" ;;
                 et)        pat="$ET_HOME/bin/easytier[-]core" ;;
-                etmgr)     pat="etmg[r][.]py" ;;
             esac
             if [[ -n "$pat" ]] && pgrep -f "$pat" >/dev/null 2>&1; then
                 state="active"
@@ -641,7 +640,7 @@ cmd_status() {
 
 svc_unit() {
     case "$1" in
-        xr|sb|argo|ams-panel|et|etmgr) echo "$1" ;;
+        xr|sb|argo|ams-panel|et) echo "$1" ;;
         panel) echo "ams-panel" ;;
         easytier) echo "et" ;;
         all) echo "" ;;
@@ -653,7 +652,7 @@ svc_unit() {
 # 交给 journalctl / 日志文件兜底，不再把插件服务判成非法。
 log_unit() {
     case "$1" in
-        xr|sb|argo|ams-panel|et|etmgr) echo "$1" ;;
+        xr|sb|argo|ams-panel|et) echo "$1" ;;
         panel) echo "ams-panel" ;;
         easytier) echo "et" ;;
         all|"") echo "" ;;
@@ -739,17 +738,14 @@ cmd_service() {
                 echo "panel 已停止"
             fi
             ;;
-        et|etmgr)
+        et)
             # EasyTier 用自带 etctl（自动识别 systemd / nohup）
             [[ -x "$ET_HOME/etctl" ]] || die "EasyTier 未安装：$ET_HOME/etctl 不存在"
             if [[ "$action" == "stop" ]]; then
                 "$ET_HOME/etctl" stop
-            elif [[ "$target" == "et" ]]; then
+            else
                 pgrep -f "$ET_HOME/bin/easytier[-]core" >/dev/null || "$ET_HOME/etctl" start
                 echo "et: $(pgrep -f "$ET_HOME/bin/easytier[-]core" >/dev/null && echo active || echo inactive)"
-            else
-                pgrep -f 'etmg[r]\.py' >/dev/null || "$ET_HOME/etctl" start
-                echo "etmgr: $(pgrep -f 'etmg[r]\.py' >/dev/null && echo active || echo inactive)"
             fi
             ;;
     esac
@@ -771,7 +767,6 @@ cmd_logs() {
     case "$name" in
         argo) file="$AGS_HOME/argo.log" ;;
         et) file="$ET_HOME/logs/core.log" ;;
-        etmgr) file="$ET_HOME/logs/etmgr.log" ;;
         panel) file="$LOG_DIR/panel.log" ;;
         firewall) file="$LOG_DIR/ams-firewall.log" ;;
         *) file="$LOG_DIR/$name.log" ;;
@@ -888,7 +883,9 @@ upgrade_apply_panel() { # root
     for f in "$root"/lib/*.tsv "$root"/lib/*.sh "$root"/lib/*.py; do
         [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/lib/$(basename "$f")"
     done
-    install -m 0644 "$root/panel/panel.py" "$PREFIX/panel/panel.py"
+    install -d -m 0755 "$PREFIX/panel"
+    # 面板是「薄入口 + 同目录模块」，整目录下发
+    cp -a "$root/panel/." "$PREFIX/panel/"
     for f in "$root"/systemd/*.service; do
         [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/systemd/$(basename "$f")"
     done
@@ -897,14 +894,12 @@ upgrade_apply_panel() { # root
         [[ -f "$f" ]] && install -m 0644 "$f" "$PREFIX/vendor/argosbx/$(basename "$f")"
     done
     if [[ -d "$root/extras/easytier" ]]; then
-        for f in etctl run-core.sh start.sh stop.sh; do
+        install -d -m 0755 "$PREFIX/extras/easytier" "$PREFIX/easytier"
+        for f in etctl run-core.sh; do
             [[ -f "$root/extras/easytier/$f" ]] || continue
             install -m 0755 "$root/extras/easytier/$f" "$PREFIX/extras/easytier/$f"
             install -m 0755 "$root/extras/easytier/$f" "$PREFIX/easytier/$f"
         done
-        [[ -f "$root/extras/easytier/etmgr.py" ]] &&
-            install -m 0644 "$root/extras/easytier/etmgr.py" "$PREFIX/extras/easytier/etmgr.py" &&
-            install -m 0644 "$root/extras/easytier/etmgr.py" "$PREFIX/easytier/etmgr.py"
     fi
     [[ "$PREFIX" == "/opt/ams" ]] && ln -sfn "$PREFIX/bin/ams" /usr/local/bin/ams 2>/dev/null || true
 }
@@ -945,38 +940,6 @@ upgrade_restart_units() { # root [only]
             fi
         done
     done
-}
-
-upgrade_migrate() {
-    # 1.11.0：etmgr 独立管理页下线（并入面板 EasyTier 页），清理老机器上的 unit 与端口声明
-    if [[ -f /etc/systemd/system/etmgr.service ]]; then
-        if has_systemd; then
-            systemctl disable --now etmgr >/dev/null 2>&1 || true
-            systemctl daemon-reload >/dev/null 2>&1 || true
-        fi
-        rm -f /etc/systemd/system/etmgr.service
-        echo "[ams] 已移除旧 etmgr 管理页服务（管理入口在面板 EasyTier 页）"
-    fi
-    if [[ -f "$ET_ENV_FILE" ]] && grep -q '^ETMGR_PORT=' "$ET_ENV_FILE" 2>/dev/null; then
-        sed -i '/^ETMGR_PORT=/d' "$ET_ENV_FILE"
-        echo "[ams] 已清理 easytier.env 的 ETMGR_PORT"
-    fi
-    # 1.11.4：老版本写的定时 unit 里 ExecStart 可能是裸命令名，systemd 会拒绝启动，
-    # 这里把首个命令补成绝对路径（找不到对应程序则跳过，不动用户自定义 unit）。
-    local u exe abs fixed=0
-    for u in /etc/systemd/system/ams-*.service /etc/systemd/system/{backup,ddns,timesync,sync,traffic,healthcheck}.service; do
-        [[ -f "$u" ]] || continue
-        exe="$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$u" | head -n 1)"
-        [[ -n "$exe" && "$exe" != /* ]] || continue
-        abs="$(type -P "$exe" 2>/dev/null || true)"
-        [[ -n "$abs" ]] || continue
-        sed -i "s|^ExecStart=$exe|ExecStart=$abs|" "$u"
-        fixed=1
-        echo "[ams] 已修复 $(basename "$u") 的 ExecStart → $abs"
-    done
-    if (( fixed )) && has_systemd; then
-        systemctl daemon-reload >/dev/null 2>&1 || true
-    fi
 }
 
 cmd_upgrade() {
@@ -1025,7 +988,6 @@ cmd_upgrade() {
         log "插件文件已更新（原文件备份：$backup）"
     fi
     [[ -n "${UP_TMP:-}" ]] && rm -rf "$UP_TMP"
-    upgrade_migrate
     if (( do_panel && restart )); then
         log "重启面板"
         if has_systemd && systemctl cat ams-panel >/dev/null 2>&1; then
@@ -1043,20 +1005,20 @@ cmd_nodes() {
     if [[ -s "$AGS_HOME/jhsub.txt" ]]; then
         cat "$AGS_HOME/jhsub.txt"
     else
-        echo "尚未生成节点信息（先运行 ams apply）"
+        echo "尚未生成节点信息（先运行 ams deploy）"
     fi
 }
 
 cmd_sub() {
     local token host scheme pub base pport
-    token="$(awk -F= '$1=="SUB_TOKEN"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+    token="$(env_file_get "$PANEL_ENV" SUB_TOKEN)"
     [[ -n "$token" ]] || die "未配置订阅 Token"
     # 订阅对外地址：AMS_SUB_BASE（面板「订阅对外地址」写入，含 scheme）优先
-    base="$(awk -F= '$1=="AMS_SUB_BASE"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+    base="$(env_file_get "$PANEL_ENV" AMS_SUB_BASE)"
     base="${base%/}"
     if [[ -z "$base" ]]; then
-        pub="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
-        pport="$(awk -F= '$1=="PANEL_PORT"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'")"
+        pub="$(env_file_get "$PANEL_ENV" AMS_PUBLIC_HOST)"
+        pport="$(env_file_get "$PANEL_ENV" PANEL_PORT)"
         host="${pub:-${AMS_PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}}"
         if [[ "$host" =~ ^\[[0-9A-Fa-f:]+\](:[0-9]+)?$ ]]; then
             # 已是 [v6] 或 [v6]:port
@@ -1111,7 +1073,7 @@ cmd_panel_port() {
         [[ -n "$p" && "$p" == "$new_port" ]] && die "端口 $new_port 已被节点 $key 使用"
     done
     if [[ -f "$ET_ENV_FILE" ]]; then
-        for key in ET_PORT ET_RPC_PORT ETMGR_PORT; do
+        for key in ET_PORT ET_RPC_PORT; do
             p="$(env_file_get "$ET_ENV_FILE" "$key")"
             [[ -n "$p" && "$p" == "$new_port" ]] && die "端口 $new_port 已被 EasyTier（$key）使用"
         done
@@ -1198,8 +1160,8 @@ cmd_panel() {
     local sub="${1:-}"
     shift || true
     case "$sub" in
-        ""|info|show)  cmd_panel_port "" ;;
-        port|set-port) cmd_panel_port "${1:-}" ;;
+        "")            cmd_panel_port "" ;;
+        port)          cmd_panel_port "${1:-}" ;;
         url|addr)      panel_url ;;
         restart)       cmd_service restart panel ;;
         -h|--help)     usage panel ;;
@@ -1222,35 +1184,21 @@ cmd_et() {
             echo "端口：$(env_file_get "$ET_ENV_FILE" ET_PORT)/TCP+UDP（RPC $(env_file_get "$ET_ENV_FILE" ET_RPC_PORT)）"
             echo "管理：面板 → EasyTier 页（不单独占端口）"
             ;;
-        install|up)
-            local et_port="" etmgr_port="" et_source=""
+        install)
+            local et_port="" et_rpc_port="" et_source=""
             while [[ $# -gt 0 ]]; do
                 case "$1" in
                     --et-port)      et_port="${2:-}"; shift 2 ;;
-                    --etmgr-port)   etmgr_port="${2:-}"; shift 2 ;;
-                    --et-rpc-port)  shift 2 ;;
+                    --et-rpc-port)  et_rpc_port="${2:-}"; shift 2 ;;
                     --source)       et_source="${2:-}"; shift 2 ;;
                     *)              die "未知参数：$1（ams help et）" ;;
                 esac
             done
-            cmd_easytier_install "$et_port" "$etmgr_port" "$et_source"
+            cmd_easytier_install "$et_port" "$et_source"
             ;;
-        rm|remove|uninstall) cmd_easytier_remove "${1:-}" ;;
+        rm)                  cmd_remove et "${1:-}" ;;
         -h|--help)           usage et ;;
         *)                   die "et 用法：ams et [install [--et-port N] | rm --yes | status]" ;;
-    esac
-}
-
-cmd_rm() {
-    local what="${1:-}"
-    shift || true
-    case "$what" in
-        nodes|node)     cmd_nodes_remove "${1:-}" ;;
-        argo)           cmd_argo_remove "${1:-}" ;;
-        warp)           cmd_warp_remove "${1:-}" ;;
-        et|easytier)    cmd_easytier_remove "${1:-}" ;;
-        ""|help|-h)     echo "用法：ams rm nodes|argo|warp|et [--yes]"; ;;
-        *)              die "未知对象：$what（可选 nodes / argo / warp / et）" ;;
     esac
 }
 
@@ -1260,7 +1208,7 @@ cmd_uninstall() {
     [[ "${1:-}" == "--purge" ]] && purge=1
     systemctl disable --now ams-panel >/dev/null 2>&1 || true
     if [[ -x "$ET_HOME/etctl" ]]; then
-        systemctl disable --now et etmgr >/dev/null 2>&1 || true
+        systemctl disable --now et >/dev/null 2>&1 || true
         "$ET_HOME/etctl" stop >/dev/null 2>&1 || true
         rm -f /usr/local/bin/etctl
     fi
@@ -1269,7 +1217,7 @@ cmd_uninstall() {
     fi
     rm -rf /etc/ams /var/log/ams
     if (( purge )); then
-        rm -f /etc/systemd/system/ams-panel.service /etc/systemd/system/et.service /etc/systemd/system/etmgr.service
+        rm -f /etc/systemd/system/ams-panel.service /etc/systemd/system/et.service
         systemctl daemon-reload >/dev/null 2>&1 || true
         rm -rf "$PREFIX"
     fi
@@ -1302,71 +1250,69 @@ os.chmod(path, 0o600)
 PY
 }
 
-cmd_nodes_remove() {
-    need_root
-    require_yes "${1:-}"
-    [[ -f "$VENDOR" ]] || die "找不到 argosbx：$VENDOR"
-    local u
-    for u in xr sb argo; do cmd_service stop "$u" >/dev/null 2>&1 || true; done
-    # argosbx del：停内核、disable 单元、清 crontab/bashrc 与 $AGS_HOME
-    if ! ( cd "$AGS_HOME" 2>/dev/null || cd /root; bash "$VENDOR" del ); then
-        warn "argosbx del 返回非零，继续清理本地配置"
-    fi
-    rm -f "$CONF"
-    log "已卸载全部节点（Xray / Sing-box / Argo），面板保留"
-}
-
-cmd_argo_remove() {
-    need_root
-    require_yes "${1:-}"
-    cmd_service stop argo >/dev/null 2>&1 || true
-    if has_systemd; then
-        systemctl disable argo >/dev/null 2>&1 || true
-        rm -f /etc/systemd/system/argo.service
-        systemctl daemon-reload >/dev/null 2>&1 || true
-    fi
-    rm -f "$AGS_HOME/cloudflared" "$AGS_HOME/sbargotoken.log" \
-          "$AGS_HOME/argoport.log" "$AGS_HOME/argo.log" "$AGS_HOME/cftupr.log"
-    conf_unset AMS_ARGO AMS_ARGO_DOMAIN AMS_ARGO_TOKEN
+# 有节点配置时按现有协议重建；没有就只清配置
+reapply_if_nodes() { # 透传给 deploy 的参数
     load_conf
     local protocols="${AMS_PROTOCOLS:-}"
-    if [[ -n "$protocols" ]]; then
-        log "按现有节点重建配置以移除 Argo 隧道…"
-        cmd_apply --protocols "$protocols" --no-argo
-    else
-        log "未安装节点，仅清除 Argo 配置与二进制"
-    fi
-    log "Argo 隧道已卸载"
+    [[ -n "$protocols" ]] || { log "未安装节点，仅清除配置"; return 0; }
+    log "按现有节点重建配置…"
+    cmd_apply --protocols "$protocols" "$@"
 }
 
-cmd_warp_remove() {
+cmd_remove() { # nodes|argo|warp|et [--yes]
     need_root
-    require_yes "${1:-}"
-    load_conf
-    local protocols="${AMS_PROTOCOLS:-}"
-    [[ -z "${AMS_WARP:-}" ]] && log "配置中未启用 WARP，仍将重建以确保出站干净"
-    conf_unset AMS_WARP
-    if [[ -n "$protocols" ]]; then
-        log "按现有节点重建配置以移除 WARP 出站…"
-        cmd_apply --protocols "$protocols" --no-warp
-    else
-        log "未安装节点，仅清除 WARP 配置"
-    fi
-    log "WARP 出站已卸载"
-}
-
-cmd_easytier_remove() {
-    need_root
-    require_yes "${1:-}"
-    has_systemd && systemctl disable --now et etmgr >/dev/null 2>&1 || true
-    [[ -x "$ET_HOME/etctl" ]] && "$ET_HOME/etctl" stop >/dev/null 2>&1 || true
-    pkill -f "$ET_HOME/bin/easytier[-]core" 2>/dev/null || true
-    pkill -f 'etmg[r]\.py' 2>/dev/null || true
-    rm -f /etc/systemd/system/et.service /etc/systemd/system/etmgr.service /usr/local/bin/etctl
-    has_systemd && systemctl daemon-reload >/dev/null 2>&1 || true
-    rm -rf "$ET_HOME/bin" "$ET_HOME/data" "$ET_HOME/logs" "$ET_HOME/etmgr.json"
-    rm -f "$ET_ENV_FILE"
-    log "已卸载 EasyTier 中继（脚本保留，可随时在面板重装）"
+    local what="${1:-}" yes="${2:-}"
+    case "$what" in
+        nodes)
+            require_yes "$yes"
+            [[ -f "$VENDOR" ]] || die "找不到 argosbx：$VENDOR"
+            local u
+            for u in xr sb argo; do cmd_service stop "$u" >/dev/null 2>&1 || true; done
+            # argosbx del：停内核、disable 单元、清 crontab/bashrc 与 $AGS_HOME
+            ( cd "$AGS_HOME" 2>/dev/null || cd /root; bash "$VENDOR" del ) \
+                || warn "argosbx del 返回非零，继续清理本地配置"
+            rm -f "$CONF"
+            log "已卸载全部节点（Xray / Sing-box / Argo），面板保留"
+            ;;
+        argo)
+            require_yes "$yes"
+            cmd_service stop argo >/dev/null 2>&1 || true
+            if has_systemd; then
+                systemctl disable argo >/dev/null 2>&1 || true
+                rm -f /etc/systemd/system/argo.service
+                systemctl daemon-reload >/dev/null 2>&1 || true
+            fi
+            rm -f "$AGS_HOME/cloudflared" "$AGS_HOME/sbargotoken.log" \
+                  "$AGS_HOME/argoport.log" "$AGS_HOME/argo.log" "$AGS_HOME/cftupr.log"
+            conf_unset AMS_ARGO AMS_ARGO_DOMAIN AMS_ARGO_TOKEN
+            reapply_if_nodes --no-argo
+            log "Argo 隧道已卸载"
+            ;;
+        warp)
+            require_yes "$yes"
+            load_conf
+            [[ -n "${AMS_WARP:-}" ]] || log "配置中未启用 WARP，仍将重建以确保出站干净"
+            conf_unset AMS_WARP
+            reapply_if_nodes --no-warp
+            log "WARP 出站已卸载"
+            ;;
+        et)
+            require_yes "$yes"
+            has_systemd && systemctl disable --now et >/dev/null 2>&1 || true
+            [[ -x "$ET_HOME/etctl" ]] && "$ET_HOME/etctl" stop >/dev/null 2>&1 || true
+            pkill -f "$ET_HOME/bin/easytier[-]core" 2>/dev/null || true
+            rm -f /etc/systemd/system/et.service /usr/local/bin/etctl
+            has_systemd && systemctl daemon-reload >/dev/null 2>&1 || true
+            rm -rf "$ET_HOME/bin" "$ET_HOME/data" "$ET_HOME/logs"
+            rm -f "$ET_ENV_FILE" "$ET_HOME/relay.json"
+            log "已卸载 EasyTier 中继（面板保留，可随时重装）"
+            ;;
+        ""|help|-h|--help)
+            echo "用法：ams rm nodes|argo|warp|et [--yes]"
+            [[ -z "$what" ]] && return 1
+            ;;
+        *) die "未知对象：$what（可选 nodes / argo / warp / et）" ;;
+    esac
 }
 
 cmd_version() {
@@ -1374,36 +1320,30 @@ cmd_version() {
     echo "argosbx vendored: $(grep -m1 '当前版本' "$VENDOR" 2>/dev/null | sed 's/.*：//; s/"//g')"
 }
 
-cmd_easytier_install() {
+cmd_easytier_install() { # [et_port] [source]
     need_root
     local lib="$PREFIX/lib/easytier-install.sh"
     [[ -f "$lib" ]] || die "缺少 $lib，请重新运行 install.sh"
-    local et_port="$1" etmgr_port="$2" et_rpc_port=""
-    if [[ -z "$et_port" ]]; then
-        et_port="$(awk -F= '$1=="ET_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
-    fi
-    if [[ -z "$etmgr_port" ]]; then
-        etmgr_port="$(awk -F= '$1=="ETMGR_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
-    fi
-    et_rpc_port="$(awk -F= '$1=="ET_RPC_PORT"{print $2}' "$ET_ENV_FILE" 2>/dev/null | tr -d "\"'" || true)"
+    local et_port="${1:-}" et_source="${2:-}"
+    et_port="${et_port:-$(env_file_get "$ET_ENV_FILE" ET_PORT)}"
     et_port="${et_port:-30168}"
-    etmgr_port="${etmgr_port:-30291}"
-    et_rpc_port="${et_rpc_port:-15888}"
-    local panel_port public_ip et_source
-    et_source="${3:-$(source_default)}"
+    et_source="${et_source:-$(source_default)}"
     export ET_SOURCE="$et_source"
     if [[ "$et_source" != "upstream" ]]; then
         bins_stage "$et_source" et easytier
     fi
-    panel_port="$(awk -F= '$1=="PANEL_PORT"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'" || true)"
+    local et_rpc_port panel_port public_ip
+    et_rpc_port="$(env_file_get "$ET_ENV_FILE" ET_RPC_PORT)"
+    et_rpc_port="${et_rpc_port:-15888}"
+    panel_port="$(env_file_get "$PANEL_ENV" PANEL_PORT)"
     panel_port="${panel_port:-18080}"
-    public_ip="$(awk -F= '$1=="AMS_PUBLIC_HOST"{print $2}' "$PANEL_ENV" 2>/dev/null | tr -d "\"'" || true)"
+    public_ip="$(env_file_get "$PANEL_ENV" AMS_PUBLIC_HOST)"
 
     # lib/easytier-install.sh 约定的调用上下文
     PREFIX="$PREFIX" CONF_DIR="/etc/ams" ET_ENV="$ET_ENV_FILE" \
-    ET_PORT="$et_port" ETMGR_PORT="$etmgr_port" ET_RPC_PORT="$et_rpc_port" \
+    ET_PORT="$et_port" ET_RPC_PORT="$et_rpc_port" \
     ET_VERSION="" PANEL_PORT="$panel_port" PUBLIC_IP="$public_ip" SRC="$PREFIX"
-    export PREFIX CONF_DIR ET_ENV ET_PORT ETMGR_PORT ET_RPC_PORT ET_VERSION PANEL_PORT PUBLIC_IP SRC
+    export PREFIX CONF_DIR ET_ENV ET_PORT ET_RPC_PORT ET_VERSION PANEL_PORT PUBLIC_IP SRC
     # shellcheck disable=SC1090
     . "$lib"
     install_easytier
@@ -1412,9 +1352,9 @@ cmd_easytier_install() {
 usage() {
     local topic="${1:-all}"
     case "$topic" in
-        deploy|apply)
+        deploy)
             cat <<'EOF'
-ams deploy [参数]     部署/重建节点（别名 apply）
+ams deploy [参数]     部署/重建节点
 
   --protocols "vlpt,hypt"      要装的协议（默认取上次配置/推荐集）
   --port vlpt=29401            指定端口，可重复
@@ -1435,14 +1375,14 @@ ams panel url             只打印访问地址
 ams panel restart         重启面板
 EOF
             ;;
-        et|easytier)
+        et)
             cat <<'EOF'
 ams et                    中继状态
-ams et install [--et-port N] [--etmgr-port N] [--source SRC]
+ams et install [--et-port N] [--source SRC]
 ams et rm --yes           卸载中继（保留面板）
 EOF
             ;;
-        rm|remove)
+        rm)
             cat <<'EOF'
 ams rm nodes --yes        卸载全部节点（Xray/Sing-box/Argo），保留面板
 ams rm argo --yes         卸载 Argo 隧道
@@ -1460,22 +1400,20 @@ ams upgrade               升级面板与插件（默认两者）
   --no-restart             不自动重启面板
 EOF
             ;;
-        logs)
-            echo "ams logs [xr|sb|argo|panel|et] [行数]      默认 xr，80 行"
-            ;;
+        logs) echo "ams logs [xr|sb|argo|panel|et] [行数]      默认 xr，80 行" ;;
         ""|all|-h|--help|help)
             cat <<'EOF'
 ams — 小内存服务器的一站式管理
 
   ams                      看状态（默认）
-  ams status | st          节点 + 服务 + 面板地址
+  ams status               节点 + 服务 + 面板地址
   ams deploy [...]         部署/重建节点（用法：ams help deploy）
   ams nodes / ams sub      分享链接 / 订阅地址
   ams start|stop|restart [panel|xr|sb|argo|et|all]
   ams logs [名称] [行数]    默认 xr，80 行
-  ams panel [port N|url|restart]    面板地址与端口
-  ams et [install|rm|status]        EasyTier 中继
-  ams upgrade | up         升级面板与插件
+  ams panel [port N|url|restart]     面板地址与端口
+  ams et [install|rm|status]         EasyTier 中继
+  ams upgrade              升级面板与插件
   ams rm <nodes|argo|warp|et> [--yes]   卸载组件
   ams uninstall [--purge]  全部卸载（含面板）
   ams bins list|stage      内核二进制就位情况
@@ -1483,9 +1421,7 @@ ams — 小内存服务器的一站式管理
   ams help [命令]          单个命令的详细用法
 EOF
             ;;
-        *)
-            echo "没有 $topic 的帮助，看全部：ams help"
-            ;;
+        *) echo "没有 $topic 的帮助，看全部：ams help" ;;
     esac
 }
 
@@ -1495,26 +1431,19 @@ main() {
     case "$cmd" in
         "")                   cmd_home ;;
         -h|--help|help)       usage "${1:-all}" ;;
-        status|st)            cmd_status ;;
+        status)               cmd_status ;;
         start|stop|restart)   cmd_service "$cmd" "${1:-all}" ;;
         logs)                 cmd_logs "${1:-xr}" "${2:-80}" ;;
         nodes)                cmd_nodes ;;
         sub)                  cmd_sub ;;
-        apply|deploy)         cmd_apply "$@" ;;
+        deploy)               cmd_apply "$@" ;;
         panel)                cmd_panel "$@" ;;
-        et|easytier)          cmd_et "$@" ;;
-        rm|remove)            cmd_rm "$@" ;;
+        et)                   cmd_et "$@" ;;
+        rm)                   cmd_remove "$@" ;;
         bins)                 cmd_bins "$@" ;;
         upgrade|up)           cmd_upgrade "$@" ;;
         uninstall)            cmd_uninstall "${1:-}" ;;
         version|-v|--version) cmd_version ;;
-        # ---- 兼容旧命令（面板/插件/文档仍在用）----
-        panel-port)           cmd_panel_port "${1:-}" ;;
-        easytier-install)     cmd_et install "$@" ;;
-        easytier-remove)      cmd_easytier_remove "${1:-}" ;;
-        nodes-remove)         cmd_nodes_remove "${1:-}" ;;
-        argo-remove)          cmd_argo_remove "${1:-}" ;;
-        warp-remove)          cmd_warp_remove "${1:-}" ;;
         *)
             warn "未知命令：$cmd"
             local tip

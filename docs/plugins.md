@@ -147,7 +147,7 @@ plugins/
 | `number` | 数字输入 | `min` / `max`（默认 1–65535） |
 | `select` | 下拉 | 值必须在 `options` 内 |
 | `checkbox` | 复选框 | 布尔 |
-| `protocols` | 协议勾选 + 端口 | 复用 `lib/protocols.tsv`，交给 `ams apply` 校验 |
+| `protocols` | 协议勾选 + 端口 | 复用 `lib/protocols.tsv`，交给 `ams deploy` 校验 |
 
 #### 级联显示（show_if）
 
@@ -170,7 +170,7 @@ plugins/
 
 | `kind` | 行为 |
 |---|---|
-| `apply` | 表单值转成 `ams apply` 的 payload，走统一 job（日志在向导页轮询） |
+| `deploy` | 表单值转成 `ams deploy` 的 payload，走统一 job（日志在向导页轮询） |
 | `easytier` | 取 `et_port` 调 EasyTier 安装流程，返回 relay job |
 | `cmd` | 表单值替换到 `install.cmd` 的 `{{key}}`，逐个 argv 执行，不拼接 shell |
 
@@ -227,7 +227,7 @@ plugins/
 
 - `uninstall` 若声明了 `confirm`，面板前端会要求操作者输入**插件 ID** 作为确认词，后端再次校验。
 - 已安装状态才允许执行 `actions`；未安装直接 400。
-- 卸载类动作一律走 `ams` 的 `--yes` 子命令（`nodes-remove` / `argo-remove` / `warp-remove` / `easytier-remove`）。
+- 卸载类动作一律走 `ams` 的 `--yes` 子命令（`rm nodes|argo|warp|et`）。
 - 插件清单即信任边界：清单里声明的命令会以面板进程身份（通常 root）执行，只放可信插件。
 
 ---

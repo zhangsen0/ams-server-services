@@ -14,9 +14,9 @@
 | 页面 | 内容 |
 |---|---|
 | 概览 | 内存 / 负载 / 磁盘 / 运行时间、服务状态、已启用节点 |
-| 服务 | Xray、Sing-box、Cloudflared 的启动 / 停止 / 重启，PID 与 RSS；装了 EasyTier 时还会出现「EasyTier 中继 / etmgr 管理页」两行 |
+| 服务 | Xray、Sing-box、Cloudflared 的启动 / 停止 / 重启，PID 与 RSS；装了 EasyTier 时还会多出「EasyTier 中继」一行 |
 | 节点 | UUID、分享链接、Clash / Sing-box / Base64 订阅地址，一键复制 |
-| 日志 | journald 尾部日志，可切换服务与行数（20–500）；源含 xr/sb/argo/panel/et/etmgr 以及全部已装插件声明的服务（cf-tunnel / ams-sshtunnel …，`ams logs <name>` 未知名字按 unit 名直查） |
+| 日志 | journald 尾部日志，可切换服务与行数（20–500）；源含 xr/sb/argo/panel/et 以及全部已装插件声明的服务（cf-tunnel / ams-sshtunnel …，`ams logs <name>` 未知名字按 unit 名直查） |
 | 部署 | 勾选协议、改端口、UUID、名称前缀、Argo、WARP，实时部署日志 |
 | 升级 | 面板与插件升级：源自「设置 → 内核源」，检查更新 / 升级面板并重启 / 单个或全部插件升级 / 实时升级日志 |
 | 设置 | 改密码、查看程序路径与运行参数 |

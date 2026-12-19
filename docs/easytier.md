@@ -1,7 +1,7 @@
 # EasyTier 中继（可选组件）
 
 给内网穿透 / 组网用的中继节点：`easytier-core --no-tun` 只做转发，不动系统路由，
-管理功能已**内置于 ams 面板的 EasyTier 页签**（复用 `etmgr.py` 的数据层，不再单独监听端口）。
+管理功能已**内置于 ams 面板的 EasyTier 页签**（数据层为 `panel/relay.py`，不单独监听端口）。
 
 **默认不安装**，中继本身约 50MB；128M 机器上请只在专用中继机上开。
 
@@ -31,9 +31,9 @@ sudo bash install.sh --yes --easytier --et-port 30168
 |---|---|
 | `/opt/ams/easytier/bin/easytier-core` | 中继核心（安装时从 GitHub release 下载） |
 | `/opt/ams/easytier/bin/easytier-cli` | 命令行客户端 |
-| `/opt/ams/easytier/etmgr.py` | 数据层，供面板直接调用（不监听端口） |
+| `/opt/ams/panel/relay.py` | 数据层，供面板直接调用（不监听端口） |
 | `/opt/ams/easytier/etctl` | 管理入口，软链 `/usr/local/bin/etctl` |
-| `/opt/ams/easytier/etmgr.json` | 中继配置（600） |
+| `/opt/ams/easytier/relay.json` | 中继配置（600） |
 | `/opt/ams/easytier/data/relay.args` | 中继启动参数（面板保存后生成） |
 | `/etc/ams/easytier.env` | 端口与密码哈希（600） |
 | `systemd/et.service` | 中继 systemd 单元（无 systemd 时走 nohup） |
@@ -45,7 +45,7 @@ sudo bash install.sh --yes --easytier --et-port 30168
 ```bash
 etctl status            # 进程 / 端口 / 节点状态
 etctl start|stop|restart
-etctl logs core 80      # 或 etctl logs etmgr
+etctl logs 80           # 看中继 core 日志
 etctl args              # 当前中继启动参数
 
 ams status              # 装了 EasyTier 会多出 et 一行
@@ -56,7 +56,7 @@ ams restart et          # 等价于 etctl restart
 
 - 概览：peer_id、公网 IP、NAT 类型、监听端口、在线对端数、流量
 - 对端 / 路由 / 连接 / 流量：直接读 `easytier-cli -o json`
-- 日志：core / etmgr 尾部；接入模板、自检、进程
+- 日志：core 尾部；接入模板、自检、进程
 - 参数：hostname、machine_id、端口、network_name/secret、whitelist、rpc_portal，保存后生成 `relay.args`
 - **组网配置（1.3.0）**：中继 / 自定义组网双模式，保存即校验，可「保存并重启」验证参数是否真能起来
 - **官方 TOML**：直接粘贴 `easytier-core` 官方配置文件，写入 `data/custom.toml`（600）并以 `--config-file` 启动，优先级高于表单

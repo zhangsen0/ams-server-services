@@ -35,7 +35,8 @@
       "cmd": [
         [
           "{{ams}}",
-          "warp-remove",
+          "rm",
+          "warp",
           "--yes"
         ]
       ],
