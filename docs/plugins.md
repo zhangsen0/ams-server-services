@@ -18,6 +18,10 @@ plugins/
   argo/plugin.json         Argo 隧道
   warp/plugin.json         WARP 出站
   easytier/plugin.json     EasyTier 中继
+  file/plugin.json         文件管理（自带 UI）
+  cron/plugin.json         计划任务（自带 UI）
+  monitor/plugin.json      系统监控（自带 UI）
+  _shared/                 插件共用运行库与前端 SDK（下划线开头，不当作插件加载）
   _template/plugin.json    模板（下划线开头的目录被跳过）
 ```
 
@@ -46,6 +50,7 @@ plugins/
 | `actions` | 否 | `start` / `stop` / `restart` / `uninstall`，见 §5 |
 | `logs` | 否 | 可在面板查看的日志，见 §6 |
 | `stats` | 否 | 插件卡片上的状态行：`{"cmd": [[...]]}`，见 §6.1 |
+| `api` | 否 | 插件自带接口端点，见 [plugin-dev.md §8.1](plugin-dev.md) |
 | `settings` | 否 | 装后参数：`file` + `form` + `reload`，见 §5.4 |
 
 ### 占位符
@@ -99,11 +104,15 @@ plugins/
 
 ```json
 "panel": {"tabs": [{"id": "nodes", "label": "节点"}]}
+"panel": {"tabs": [{"id": "file", "label": "文件", "ui": "ui/index.html"}]}
 ```
 
 - 面板顶栏的页签 `id` 若被某个已安装插件的 `tabs` 声明，就显示该页签；否则隐藏。
-- 目前可用的页签 `id` 与渲染器是**内置**的：`nodes`（节点）、`deploy`（部署，固定显示）、
-  `relay`（EasyTier 页）。第三方插件可声明已有 `id` 以复用页面，或只做「插件」页里的卡片。
+- **内置页签**（不带 `ui`）：渲染器在 `panel/ui.py` 里，目前是 `nodes`（节点）、`relay`（EasyTier）。
+  第三方插件不要用这种。
+- **插件自带 UI**（带 `ui`）：面板用同源 iframe 加载 `GET /plugin-ui/<id>/<ui>`，
+  页签与 iframe 由前端按 `panel_tabs` 动态生成（懒加载，点开才请求）。
+  规范见 [插件自带 UI 规范](plugin-ui.md)。
 - 未安装的插件不显示任何页签，安装入口统一在「插件」页的卡片按钮上。
 
 ---
@@ -275,7 +284,7 @@ plugins/
 
 面板不联网拉索引。市场就是 `$PREFIX/plugins/` 目录本身：
 
-- 仓库内置 22 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
+- 仓库内置 24 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
 - 未安装的插件自动列在「插件市场」区域，点「安装」走通用向导；
 - 自己写插件只要把目录放进去（`plugins/<id>/plugin.json` + 可选 `run.sh`），刷新页面即可出现；
 - 卸载只清服务/配置，不删插件目录，随时可重装。
@@ -293,8 +302,22 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 # 面板「插件」页刷新即可看到
 ```
 
+### 8.1 三个带 UI 的内置功能插件
+
+| 插件 | 页签 | 后端 | 说明 |
+|---|---|---|---|
+| `file` | 文件 | `plugins/file/api.py` | 目录浏览/编辑/上传下载/打包解压/chmod/搜索；根目录由 `P_ROOT` 限定，默认 `/` |
+| `cron` | 计划任务 | `plugins/cron/api.py` | 真源 `/etc/ams/plugins/cron.json`，crontab 是投影；只替换 `# ams:<8位id>\|` 标记行 |
+| `monitor` | 监控 | `plugins/monitor/api.py` | 纯 `/proc` 解析，无 psutil；`tick.sh` 定时采样到 `/var/log/ams/monitor.jsonl` |
+
+这三个插件的共同点：**没有常驻进程**，面板只在请求时起一次 python（RSS ≈ 10MB，毫秒级退出），
+128M 机器也能跑。分片上传/下载把单次请求体压在 1MB 以内。
+
+与宝塔面板的功能对照、以及哪些「宝塔功能」在小内存上根本做不了，见
+[宝塔功能对照](baota-parity.md)。
+
 插件开发（目录结构、字段全表、运行时库、调试与验收步骤）见
-[插件开发手册](plugin-dev.md)。
+[插件开发手册](plugin-dev.md)；自带 UI 见 [插件自带 UI 规范](plugin-ui.md)。
 
 ---
 

@@ -1,0 +1,58 @@
+{
+  "id": "cron",
+  "name": "计划任务",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "crontab 任务的增删改查、启停、立即执行与输出日志（对标宝塔「计划任务」）",
+  "capabilities": [
+    "按 5 段 cron 表达式或周期预设建任务",
+    {"label": "真源在面板侧", "hint": "禁用只从 crontab 移除，配置保留，随时可再启用"},
+    "任务输出重定向到 /var/log/ams/cron/<id>.log，面板内可看",
+    "立即执行（不等待下个周期）",
+    "保留用户自己写的 crontab 行，只替换 # ams: 标记行"
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": ["cron-manager"],
+  "probe": {"files": ["{{confdir}}/plugins/cron.env"]},
+  "panel": {
+    "tabs": [
+      {"id": "cron", "label": "计划任务", "ui": "ui/index.html"}
+    ]
+  },
+  "api": {
+    "list": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "list"], "timeout": 20},
+    "save": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "save"], "timeout": 30},
+    "delete": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "delete"], "timeout": 20},
+    "toggle": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "toggle"], "timeout": 20},
+    "run": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "run"], "timeout": 20},
+    "logs": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "logs"], "timeout": 20},
+    "presets": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "presets"], "timeout": 15},
+    "export": {"cmd": ["python3", "{{prefix}}/plugins/cron/api.py", "export"], "timeout": 15}
+  },
+  "install": {
+    "kind": "cmd",
+    "hint": "需要有 crontab 命令（Debian/Ubuntu 装 cron 包即有）",
+    "form": [
+      {"key": "install_cron", "type": "select", "label": "缺 cron 时自动安装", "default": "1",
+       "options": [{"value": "1", "label": "是（apt install cron）"}, {"value": "0", "label": "否，只登记"}]}
+    ],
+    "cmd": [["{{prefix}}/plugins/cron/run.sh", "install", "P_INSTALL_CRON={{install_cron}}"]]
+  },
+  "settings": {
+    "file": "{{confdir}}/plugins/cron.env",
+    "hint": "只影响插件自身行为，任务本身在「计划任务」页管理",
+    "form": [
+      {"key": "install_cron", "type": "select", "label": "缺 cron 时自动安装", "default": "1",
+       "options": [{"value": "1", "label": "是"}, {"value": "0", "label": "否"}]}
+    ],
+    "reload": [["{{prefix}}/plugins/cron/run.sh", "apply"]]
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [["{{prefix}}/plugins/cron/run.sh", "uninstall"]],
+      "confirm": "cron",
+      "label": "卸载计划任务（会从 crontab 移除本插件创建的任务）"
+    }
+  }
+}

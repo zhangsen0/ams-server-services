@@ -9,7 +9,11 @@
 128M 小鸡建议只开 2 个协议（vlpt + hypt ≈ 93MB）
 ```
 
-当前版本 **1.13.1**（以仓库根目录 `VERSION` 为准）。
+**1.14.0 起支持「插件自带 UI」**：文件管理、计划任务、系统监控三个功能插件带完整前端页面，
+面板用同源 iframe 加载（`/plugin-ui/<id>/<path>`），`panel.py` 零改动。宝塔式功能覆盖情况见
+[宝塔功能对照](docs/baota-parity.md)。
+
+当前版本 **1.14.0**（以仓库根目录 `VERSION` 为准）。
 
 ---
 
@@ -21,6 +25,8 @@
 - [四、插件体系](#四插件体系)
   - [Cloudflare 隧道组网](#cloudflare-隧道组网cf-tunnel)
   - [插件开发手册](docs/plugin-dev.md)
+  - [插件自带 UI 规范](docs/plugin-ui.md)
+  - [宝塔功能对照](docs/baota-parity.md)
 - [五、管理面板](#五管理面板)
 - [六、协议与端口](#六协议与端口)
 - [七、测试](#七测试)
@@ -134,7 +140,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-内置 22 个插件（`plugins/_template` 是模板，不加载）：
+内置 24 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
 
 | 插件 | 说明 | 常驻 |
 |---|---|---|
@@ -159,13 +165,17 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 | `logrotate` | 日志轮转 | 无 |
 | `timesync` | NTP 时间同步 | 无 |
 | `hosts` | /etc/hosts 自定义段 | 无 |
+| `file` | **文件管理**（自带 UI）：浏览、在线编辑、分片上传下载、打包解压、chmod、递归搜索 | 无 |
+| `cron` | **计划任务**（自带 UI）：crontab 增删改查、启停、立即执行、输出日志 | 无 |
+| `monitor` | **系统监控**（自带 UI）：负载/CPU/内存/磁盘/网卡、TOP 进程、监听端口、历史折线 | 无 |
 
 清单关键字段：
 
 | 字段 | 作用 |
 |---|---|
 | `probe` | 判断插件是否已安装（文件 / 配置键 / 节点探测） |
-| `panel.tabs` | 注册顶栏页签 |
+| `panel.tabs` | 注册顶栏页签；带 `ui` 表示插件自带前端页面（iframe 加载） |
+| `api` | 插件自带接口：面板只转发 `{id, ep, payload}` 到插件命令（stdin/stdout 都是 JSON） |
 | `install` | 安装向导：`kind`（`deploy` / `easytier` / `cmd`）、`form` 表单、`sources` 允许的内核源、`preset` |
 | `settings` | 装后参数：`file` + `form` + `reload`，复用同一个表单渲染器 |
 | `requires` / `conflicts` | **安装前强校验**：缺依赖或冲突已装直接拒绝（按钮置灰 + 400） |
@@ -179,8 +189,10 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 - 安装表单由面板统一渲染（`form` / `form_ref` / `preset`），插件作者不写前端。
 - 「插件市场」就是本地 `plugins/` 目录：未安装的内置插件自动列出，点安装走统一向导；自己写的插件放进去即可出现（不联网拉索引）。
 - 插件怎么写、怎么调试、怎么验收：见 [插件开发手册](docs/plugin-dev.md)。
+- 插件自带页面（iframe、静态路由、`/api/csrf`、分片上传下载）：见 [插件自带 UI 规范](docs/plugin-ui.md)。
 
-接口：`GET /api/plugins`、`POST /api/plugin`、`GET /api/plugin/settings`、`POST /api/plugin/settings`、`GET /api/plugin/logs?id=&i=&lines=`、`GET /api/plugin/stats?id=`。
+接口：`GET /api/plugins`、`POST /api/plugin`、`GET /api/plugin/settings`、`POST /api/plugin/settings`、`GET /api/plugin/logs?id=&i=&lines=`、`GET /api/plugin/stats?id=`、
+`GET /api/csrf`、`POST /api/plugin/api`、`GET /plugin-ui/<id>/<path>`。
 
 ### Cloudflare 隧道组网（`cf-tunnel`）
 
@@ -276,7 +288,7 @@ awk -F'\t' '$1!~/^#/{printf "%-6s %-34s %s\n",$1,$2,$5}' lib/protocols.tsv
 
 ## 七、测试
 
-改动安装器、`ams` 或面板后按这两层跑：
+改动安装器、`ams`、面板或插件后按这六层跑（前 3 层必跑，后 3 层动了插件/前端时跑）：
 
 ```bash
 # 1) 语法层
@@ -289,6 +301,15 @@ bash tools/test-sources.sh --live
 
 # 3) 面板接口冒烟（临时端口 + 临时 HOME，任何 5xx 即失败）
 bash tools/smoke.sh
+
+# 4) 插件清单与脚本（数量、静态检查、status、install dry-run、env 读写）
+bash tools/test-plugins.sh
+
+# 5) 三个功能插件的后端接口（46 条断言；cron 用假 crontab，绝不碰真实 crontab）
+bash tools/test-plugins-api.sh
+
+# 6) 插件自带 UI 端到端（/plugin-ui 路由、iframe 头、CSRF、1MB 大请求体）
+bash tools/test-plugin-ui.sh
 ```
 
 `tools/test-sources.sh` 覆盖：`--require` 只放所需、已存在不覆盖、sha256 不符拒绝、缺文件报错、清单 sha 优先、
@@ -296,6 +317,13 @@ bash tools/smoke.sh
 
 `tools/smoke.sh` 覆盖：`/api/status|settings|sources|services|plugins|nodes|logs|job|relay*|plugin/logs`，
 以及内核源读写、600 权限、Token 写入/清除、非法默认源 / 非法协议 / 引号注入必须 400。
+
+`tools/test-plugins-api.sh` 覆盖 `file`（越界读写/目录穿越/受保护路径/分片上传乱序/打包解压到不存在目录）、
+`cron`（表达式与名称校验、命令换行拒绝、停用后从 crontab 移除且保留用户行、立即执行与日志、导出）、
+`monitor`（快照字段、采样落盘、历史读取、usage 参数校验）。
+
+`tools/test-plugin-ui.sh` 覆盖：`panel_tabs[].ui_url` 生成、三个 UI 入口 200 + `X-Frame-Options: SAMEORIGIN`、
+`_shared` 静态资源、未登录 401、`..` 穿越 404、非白名单扩展名 404、`GET /api/csrf`、300KB 请求体写入。
 
 ---
 

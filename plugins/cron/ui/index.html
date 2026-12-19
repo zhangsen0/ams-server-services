@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>计划任务</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+</head>
+<body>
+<div class="row" style="margin-bottom:12px">
+  <h2 style="margin:0">计划任务</h2>
+  <span class="grow"></span>
+  <span class="pill" id="cronPill">检测中</span>
+  <button class="mini" id="refresh">刷新</button>
+  <button class="mini primary" id="newBtn">新建任务</button>
+</div>
+<p class="small muted" style="margin:0 0 12px">
+  任务写在系统 crontab（带 <code># ams:&lt;id&gt;</code> 标记），输出重定向到 /var/log/ams/cron/。
+  禁用只是从 crontab 移除，配置仍保留。
+</p>
+<div class="card" style="padding:0;overflow:auto">
+  <table>
+    <thead><tr>
+      <th>状态</th><th>名称</th><th style="width:150px">周期</th><th>命令</th>
+      <th style="width:150px">上次运行</th><th style="width:210px">操作</th>
+    </tr></thead>
+    <tbody id="rows"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+  </table>
+</div>
+<div class="small muted" id="foot" style="margin-top:8px"></div>
+
+<div class="mask" id="formMask">
+  <div class="dialog">
+    <h3 id="formTitle">新建任务</h3>
+    <div style="display:grid;gap:10px;margin-top:10px">
+      <div><label>任务名称</label><input id="fName" maxlength="32" placeholder="如 每天备份数据库"></div>
+      <div><label>周期</label>
+        <div class="row">
+          <select id="fPreset" style="flex:1"></select>
+          <input id="fSchedule" style="flex:1" placeholder="分 时 日 月 周，如 0 3 * * *">
+        </div>
+      </div>
+      <div><label>命令（在 / 下以 sh -c 执行）</label>
+        <textarea id="fCmd" style="min-height:110px" placeholder="/opt/ams/bin/ams backup run"></textarea></div>
+      <div class="row"><label class="row" style="gap:6px"><input type="checkbox" id="fEnabled" checked style="width:auto"> 启用</label></div>
+    </div>
+    <div class="row" style="margin-top:14px;justify-content:flex-end">
+      <button class="mini" id="fCancel">取消</button>
+      <button class="mini primary" id="fSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="logMask">
+  <div class="dialog" style="width:min(900px,100%)">
+    <div class="row"><h3 id="logTitle" style="margin:0">日志</h3><span class="grow"></span>
+      <button class="mini" id="logRefresh">刷新</button>
+      <button class="mini" id="logClose">关闭</button>
+    </div>
+    <pre id="logText" style="margin-top:10px;height:56vh">-</pre>
+    <div class="small muted" id="logPath"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script src="/plugin-ui/cron/ui/app.js"></script>
+</body>
+</html>

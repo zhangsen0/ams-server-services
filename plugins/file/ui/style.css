@@ -1,0 +1,15 @@
+/* 文件管理页局部样式（基础组件在 _shared/ui/ams.css） */
+html,body{height:100%}
+body{padding:12px 14px}
+#listTable tbody tr.sel{background:color-mix(in srgb,var(--blue) 12%,transparent)}
+#listTable td.name{cursor:pointer}
+#listTable td.name .ico{display:inline-block;width:18px;text-align:center;margin-right:4px}
+#listTable td.ops button{padding:2px 6px;font-size:12px;margin-right:2px}
+.crumbs{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.crumbs .sep{color:var(--muted);margin:0 2px}
+#editor textarea{width:100%}
+#promptInput{margin-top:6px}
+@media(max-width:700px){
+  #listTable th:nth-child(5),#listTable td:nth-child(5),
+  #listTable th:nth-child(6),#listTable td:nth-child(6){display:none}
+}

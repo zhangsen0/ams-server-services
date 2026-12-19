@@ -1,0 +1,55 @@
+{
+  "id": "monitor",
+  "name": "系统监控",
+  "version": "1.0.0",
+  "category": "system",
+  "description": "负载/CPU/内存/swap/磁盘/网络/TOP 进程/监听端口，带历史曲线（对标宝塔「监控」）",
+  "capabilities": [
+    "实时快照：负载、CPU、内存、swap、磁盘、网卡速率",
+    "TOP 进程（CPU / 内存排序）与监听端口归属进程",
+    "定时采样落 /var/log/ams/monitor.jsonl，面板内画折线",
+    {"label": "零依赖", "hint": "直接解析 /proc，不用 psutil，单次进程 RSS 约 10MB"}
+  ],
+  "requires": [],
+  "conflicts": [],
+  "provides": ["system-monitor"],
+  "probe": {"files": ["{{confdir}}/plugins/monitor.env"]},
+  "panel": {
+    "tabs": [
+      {"id": "monitor", "label": "监控", "ui": "ui/index.html"}
+    ]
+  },
+  "api": {
+    "snapshot": {"cmd": ["python3", "{{prefix}}/plugins/monitor/api.py", "snapshot"], "timeout": 30},
+    "history": {"cmd": ["python3", "{{prefix}}/plugins/monitor/api.py", "history"], "timeout": 20},
+    "sample": {"cmd": ["python3", "{{prefix}}/plugins/monitor/api.py", "sample"], "timeout": 30},
+    "usage": {"cmd": ["python3", "{{prefix}}/plugins/monitor/api.py", "usage"], "timeout": 15}
+  },
+  "install": {
+    "kind": "cmd",
+    "hint": "安装后会每 N 分钟采样一次，用于画历史曲线",
+    "form": [
+      {"key": "interval", "type": "select", "label": "采样间隔", "default": "5",
+       "options": [{"value": "1", "label": "1 分钟"}, {"value": "5", "label": "5 分钟（推荐）"},
+                   {"value": "10", "label": "10 分钟"}, {"value": "30", "label": "30 分钟"}]}
+    ],
+    "cmd": [["{{prefix}}/plugins/monitor/run.sh", "install", "P_INTERVAL={{interval}}"]]
+  },
+  "settings": {
+    "file": "{{confdir}}/plugins/monitor.env",
+    "hint": "改完会重装定时器，立即生效",
+    "form": [
+      {"key": "interval", "type": "select", "label": "采样间隔", "default": "5",
+       "options": [{"value": "1", "label": "1 分钟"}, {"value": "5", "label": "5 分钟"},
+                   {"value": "10", "label": "10 分钟"}, {"value": "30", "label": "30 分钟"}]}
+    ],
+    "reload": [["{{prefix}}/plugins/monitor/run.sh", "apply"]]
+  },
+  "actions": {
+    "uninstall": {
+      "cmd": [["{{prefix}}/plugins/monitor/run.sh", "uninstall"]],
+      "confirm": "monitor",
+      "label": "卸载监控（移除定时器，保留历史数据）"
+    }
+  }
+}

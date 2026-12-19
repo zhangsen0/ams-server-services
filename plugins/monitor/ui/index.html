@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>系统监控</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<link rel="stylesheet" href="/plugin-ui/monitor/ui/style.css">
+</head>
+<body>
+<div class="row" style="margin-bottom:12px">
+  <h2 style="margin:0">系统监控</h2>
+  <span class="grow"></span>
+  <span class="small muted" id="updated">-</span>
+  <label class="row small" style="gap:4px;margin-right:6px">
+    <input type="checkbox" id="auto" checked style="width:auto"> 自动刷新 10s
+  </label>
+  <button class="mini" id="refresh">立即刷新</button>
+</div>
+
+<div class="grid">
+  <div class="card"><div class="kv"><span class="kv-l">CPU</span><span class="kv-v" id="cpu">-</span></div>
+    <div class="bar"><i id="cpuBar"></i></div><div class="small muted" id="cpuSub"></div></div>
+  <div class="card"><div class="kv"><span class="kv-l">内存</span><span class="kv-v" id="mem">-</span></div>
+    <div class="bar"><i id="memBar"></i></div><div class="small muted" id="memSub"></div></div>
+  <div class="card"><div class="kv"><span class="kv-l">负载</span><span class="kv-v" id="load">-</span></div>
+    <div class="small muted" id="loadSub"></div></div>
+  <div class="card"><div class="kv"><span class="kv-l">磁盘</span><span class="kv-v" id="disk">-</span></div>
+    <div class="bar"><i id="diskBar"></i></div><div class="small muted" id="diskSub"></div></div>
+</div>
+
+<div class="card">
+  <div class="row"><h3 style="margin:0">历史曲线</h3><span class="grow"></span>
+    <span class="small muted" id="histInfo"></span>
+    <button class="mini" id="sampleBtn" style="margin-left:8px">采样一次</button></div>
+  <div class="charts">
+    <div><div class="small muted">CPU %（红）/ 内存 %（蓝）</div><canvas id="c1" height="120"></canvas></div>
+    <div><div class="small muted">网络 KB/s（收 绿 / 发 橙）</div><canvas id="c2" height="120"></canvas></div>
+  </div>
+</div>
+
+<div class="two">
+  <div class="card" style="padding:0">
+    <div class="row" style="padding:10px 12px"><h3 style="margin:0">TOP 进程</h3><span class="grow"></span>
+      <select id="sortBy" style="width:auto"><option value="cpu">按 CPU</option><option value="mem">按内存</option></select></div>
+    <div style="overflow:auto"><table>
+      <thead><tr><th>PID</th><th>进程</th><th>用户</th><th>CPU%</th><th>内存</th></tr></thead>
+      <tbody id="procs"><tr><td colspan="5" class="empty">加载中…</td></tr></tbody>
+    </table></div>
+  </div>
+  <div class="card" style="padding:0">
+    <div class="row" style="padding:10px 12px"><h3 style="margin:0">监听端口</h3><span class="grow"></span>
+      <span class="small muted" id="portInfo"></span></div>
+    <div style="overflow:auto;max-height:420px"><table>
+      <thead><tr><th>端口</th><th>协议</th><th>地址</th><th>进程</th></tr></thead>
+      <tbody id="ports"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+    </table></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script src="/plugin-ui/monitor/ui/app.js"></script>
+</body>
+</html>

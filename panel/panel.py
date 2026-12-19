@@ -437,6 +437,7 @@ def start_relay_install(et_port=0, source=""):
 PLUGIN_DIR = os.path.join(PREFIX, "plugins")
 PLUGIN_ENV_DIR = cfg("AMS_PLUGIN_ENV_DIR", "/etc/ams/plugins")
 PLUGIN_STATE_DIR = os.path.join(PLUGIN_ENV_DIR, "state")
+PLUGIN_API_MAX = 1024 * 1024   # 插件接口请求体上限（上传分片/大文本）
 FW_SCRIPT = os.path.join(PLUGIN_DIR, "firewall", "run.sh")
 FW_ENV = os.path.join(PLUGIN_ENV_DIR, "firewall.env")
 SOURCES_ENV = cfg("AMS_SOURCES_ENV", "/etc/ams/sources.env")
@@ -456,6 +457,86 @@ def _expand(tpl):
                .replace("{{confdir}}", os.path.dirname(AMS_CONF) or "/etc/ams")
                .replace("{{logdir}}", LOG_DIR)
                .replace("{{conf}}", AMS_CONF))
+
+
+# ------------------------------------------------------- 插件自带前端（plugin UI）
+# 插件要把「表单装不下的东西」（文件树、任务列表、图表……）做进面板，就走这里：
+#   "panel": {"tabs": [{"id": "file", "label": "文件", "ui": "ui/index.html"}]}
+# 面板只做三件事：把 <prefix>/plugins/<id>/ui/* 当静态文件发出去、注册一个页签、
+# 提供 /api/plugin/api 通道。面板核心不认识任何业务，功能全在插件目录里。
+UI_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+UI_MAX_BYTES = 4 * 1024 * 1024
+UI_PID_RE = re.compile(r"^[a-z0-9_][a-z0-9_-]{0,31}$")
+UI_CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+)
+# 插件自带 UI 允许放行的根：仓库内 plugins 目录（含 _shared），不允许指向别处
+UI_ROOT = os.path.realpath(PLUGIN_DIR)
+
+
+def plugin_tabs_of(man):
+    """规范化清单里的 panel.tabs：带 ui 的补上 iframe 地址与唯一 key。"""
+    pid = str(man.get("id") or "")
+    out = []
+    for tab in (man.get("panel") or {}).get("tabs") or []:
+        if not isinstance(tab, dict):
+            continue
+        tid = str(tab.get("id") or "").strip()
+        if not re.match(r"^[a-z0-9_-]{1,32}$", tid):
+            continue
+        item = {"id": tid, "label": str(tab.get("label") or tid)}
+        ui = str(tab.get("ui") or "").strip().lstrip("/")
+        if ui and not ui.startswith("..") and "/../" not in ui:
+            key = "u-%s-%s" % (pid, tid)
+            item["ui"] = ui
+            item["key"] = key
+            item["ui_url"] = "/plugin-ui/%s/%s" % (pid, ui)
+        out.append(item)
+    return out
+
+
+def plugin_ui_file(pid, rel):
+    """解析 /plugin-ui/<pid>/<rel>：只允许 plugins 目录内的白名单类型文件。"""
+    if not UI_PID_RE.match(pid or ""):
+        raise ValueError("插件 ID 不合法")
+    mans = load_plugins()
+    if pid != "_shared" and pid not in mans:
+        raise ValueError("未知插件")
+    rel = unquote(rel or "").lstrip("/")
+    if not rel or rel.endswith("/"):
+        rel += "index.html"
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise ValueError("路径不合法")
+    ctype = UI_MIME.get(os.path.splitext(rel)[1].lower())
+    if not ctype:
+        raise ValueError("不允许的文件类型")
+    path = os.path.realpath(os.path.join(PLUGIN_DIR, pid, rel))
+    if not path.startswith(UI_ROOT + os.sep):
+        raise ValueError("路径不合法")
+    if not os.path.isfile(path):
+        raise ValueError("文件不存在")
+    if os.path.getsize(path) > UI_MAX_BYTES:
+        raise ValueError("文件过大")
+    with open(path, "rb") as fh:
+        return fh.read(), ctype
 
 
 def load_plugins(force=False):
@@ -734,7 +815,7 @@ def plugin_settings_save(pid, values):
         if DRY_RUN:
             out.append("[dry-run] command not executed")
             continue
-        res = run(argv, timeout=180)
+        res = run(argv, timeout=180, env=_plugin_child_env())
         text = ((res.stdout or "") + (res.stderr or "")).strip()
         for sec in secrets:
             text = text.replace(sec, "****")
@@ -965,7 +1046,13 @@ def generic_state(man):
 FW_MODE_LABELS = {"deny": "拒绝（白名单）", "allow": "允许（黑名单）"}
 
 
-def _fw_child_env():
+def _plugin_child_env():
+    """插件进程的环境：把面板的路径配置显式传下去。
+
+    插件运行时库 `_shared/lib.sh` 用 AMS_CONF_DIR / AMS_LOG_DIR / AMS_PREFIX 定位
+    `/etc/ams/plugins`、`/var/log/ams`；不传就会回落到默认路径，把开发机/测试机
+    的真实 /etc 当生产目录写（曾经踩过）。所有起插件进程的地方都必须带这个 env。
+    """
     env = dict(os.environ)
     env["AMS_PREFIX"] = PREFIX
     env["AMS_CONF_DIR"] = os.path.dirname(PLUGIN_ENV_DIR.rstrip("/")) or "/etc/ams"
@@ -973,6 +1060,9 @@ def _fw_child_env():
     env["AMS_CONF"] = AMS_CONF
     env["AMS_DRY_RUN"] = "1" if DRY_RUN else "0"
     return env
+
+
+_fw_child_env = _plugin_child_env  # 兼容旧名
 
 
 def _fw_run(args, timeout=15):
@@ -1374,7 +1464,7 @@ def plugin_entry(man, mans):
         "capabilities": [c["label"] for c in _caps_of(man)],
         "has_settings": bool(_psettings_form(man)),
         "blocked": "" if st["installed"] else _dep_block(man, mans),
-        "panel_tabs": (man.get("panel") or {}).get("tabs") or [],
+        "panel_tabs": plugin_tabs_of(man),
         "actions": acts,
         "source": man.get("source", "builtin"),
         "install": {
@@ -1408,13 +1498,15 @@ def plugin_states():
 
 def _run_with_input(cmd, stdin_text, timeout=20):
     """执行插件命令并写入 stdin；3.6 兼容。"""
+    env = _plugin_child_env()
     try:
         return subprocess.run(cmd, input=stdin_text, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, universal_newlines=True,
-                              encoding="utf-8", errors="replace", timeout=timeout, cwd="/")
+                              encoding="utf-8", errors="replace", timeout=timeout,
+                              cwd="/", env=env)
     except TypeError:  # Python 3.6 的 encoding 参数组合可能不支持
         return subprocess.run(cmd, input=stdin_text, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=timeout, cwd="/")
+                              stderr=subprocess.PIPE, timeout=timeout, cwd="/", env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
 
@@ -1486,7 +1578,7 @@ def plugin_action(pid, action, confirm=""):
         if DRY_RUN:
             out.append("[dry-run] command not executed")
             continue
-        res = run(cmd, timeout=180)
+        res = run(cmd, timeout=180, env=_plugin_child_env())
         text = ((res.stdout or "") + (res.stderr or "")).strip()
         if text:
             out.append(text)
@@ -1640,7 +1732,7 @@ def plugin_install(pid, values):
             if DRY_RUN:
                 out.append("[dry-run] command not executed")
                 continue
-            res = run(argv, timeout=180)
+            res = run(argv, timeout=180, env=_plugin_child_env())
             text = ((res.stdout or "") + (res.stderr or "")).strip()
             if text:
                 out.append(text)
@@ -1696,7 +1788,7 @@ def plugin_stats(pid, force=False):
     for cmd in cmds:
         if not cmd or not shutil.which(cmd[0]):
             continue
-        res = run(cmd, timeout=4)
+        res = run(cmd, timeout=4, env=_plugin_child_env())
         text = ((res.stdout or "") + (res.stderr or "")).strip()
         if text:
             out.append(text)
@@ -1978,24 +2070,29 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- response helpers
     def _headers(self, code, ctype, length, extra=None):
+        """统一响应头。extra 覆盖默认值（同键不重复发送），值为 list 时逐条发送。"""
+        base = {
+            "Content-Type": ctype,
+            "Content-Length": str(length),
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            ),
+            "Cache-Control": "no-store",
+        }
+        for key, val in (extra or {}).items():
+            base[key] = val
         self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(length))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-            "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-        )
-        # extra 里显式给了 Cache-Control 就以它为准，避免同一响应出现两个头
-        extra = extra or {}
-        if "Cache-Control" not in extra:
-            self.send_header("Cache-Control", "no-store")
-        for key, val in extra.items():
-            self.send_header(key, val)
+        for key, val in base.items():
+            if isinstance(val, (list, tuple)):
+                for item in val:
+                    self.send_header(key, item)
+            elif val is not None:
+                self.send_header(key, val)
         self.end_headers()
 
     def send_bytes(self, code, body, ctype="text/plain; charset=utf-8", extra=None):
@@ -2006,8 +2103,9 @@ class Handler(BaseHTTPRequestHandler):
     def send_text(self, code, text, ctype="text/plain; charset=utf-8", extra=None):
         self.send_bytes(code, text.encode("utf-8"), ctype, extra)
 
-    def send_json(self, code, obj):
-        self.send_bytes(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+    def send_json(self, code, obj, extra=None):
+        self.send_bytes(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8", extra)
 
     def redirect(self, location, extra=None):
         headers = {"Location": location}
@@ -2042,9 +2140,10 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def body_json(self):
+    def body_json(self, limit=None):
+        cap = MAX_BODY if limit is None else max(MAX_BODY, int(limit))
         length = int(self.headers.get("Content-Length", 0) or 0)
-        if length <= 0 or length > MAX_BODY:
+        if length <= 0 or length > cap:
             return {}
         raw = self.rfile.read(length)
         try:
@@ -2096,6 +2195,24 @@ class Handler(BaseHTTPRequestHandler):
                     self.redirect("/login")
             elif path.startswith("/sub/"):
                 self.serve_sub(path)
+            elif path.startswith("/plugin-ui/"):
+                if not self.require_auth():
+                    return
+                pid, _, rel = path[len("/plugin-ui/"):].partition("/")
+                try:
+                    blob, ctype = plugin_ui_file(pid, rel)
+                except ValueError as exc:
+                    self.send_text(404, str(exc))
+                    return
+                self.send_bytes(200, blob, ctype, {
+                    # 同源 iframe：只允许面板自己嵌，仍然禁止外部站点框本站
+                    "X-Frame-Options": "SAMEORIGIN",
+                    "Content-Security-Policy": UI_CSP,
+                    "Cache-Control": "no-cache",
+                })
+            elif path == "/api/csrf":
+                if self.require_auth():
+                    self.send_json(200, {"csrf": csrf_for(self.cookie())})
             elif path == "/api/status":
                 if self.require_auth():
                     self.send_json(200, self.status_payload())
@@ -2218,6 +2335,18 @@ class Handler(BaseHTTPRequestHandler):
                                 {"Location": "/login", "Set-Cookie": "ams_session=; Path=/; Max-Age=0; SameSite=Strict"})
                 return
             if not self.require_auth() or not self.require_csrf():
+                return
+
+            cap = PLUGIN_API_MAX if path == "/api/plugin/api" else MAX_BODY
+            try:
+                length = int(self.headers.get("Content-Length", 0) or 0)
+            except ValueError:
+                length = 0
+            if length > cap:
+                # 超限不读 body（避免被大包拖死），直接关连接，避免残留字节污染下一个请求
+                self.close_connection = True
+                self.send_json(413, {"error": f"请求体过大（{path} 上限 {cap // 1024}KB）"},
+                               extra={"Connection": "close"})
                 return
 
             if path == "/api/service":
@@ -2359,7 +2488,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self.send_json(400, {"error": str(exc)})
             elif path == "/api/plugin/api":
-                body = self.body_json()
+                # 插件接口：文件/日志这类 payload 会比普通表单大，单独放宽请求体上限
+                body = self.body_json(limit=PLUGIN_API_MAX)
                 pid = str(body.get("id") or body.get("name") or "")
                 ep = str(body.get("ep") or body.get("endpoint") or "")
                 payload = body.get("payload")

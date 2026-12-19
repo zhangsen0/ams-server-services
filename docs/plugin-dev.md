@@ -211,14 +211,27 @@ plugins/<id>/
 
 ---
 
-## 5. `panel`：注册菜单
+## 5. `panel`：注册菜单（两种页签）
 
 ```json
-"panel": {"tabs": [{"id": "foo", "label": "Foo"}]}
+"panel": {"tabs": [{"id": "foo", "label": "Foo"}]}                 // 内置页签
+"panel": {"tabs": [{"id": "foo", "label": "Foo", "ui": "ui/index.html"}]}  // 插件自带 UI
 ```
 
-页签内容需要写进 `panel.py` 的 `<section id="tab-foo">`——**只有内置插件才这么做**。
-第三方插件一般不需要页签：状态、日志、参数在「插件」页卡片上就能操作。
+- **不带 `ui`**：页签渲染成空 `<section id="tab-foo">`，内容必须写进 `panel/ui.py` 的 `APP_HTML`。
+  这只适合面板内置功能（概览、节点、防火墙…）。**第三方插件不要用。**
+- **带 `ui`**：插件目录下自带一个静态页面，面板用同源 iframe 加载，路由是
+  `GET /plugin-ui/<插件 id>/<相对路径>`。页签与 iframe 由面板前端按 `panel_tabs` 动态生成，
+  首次点开才加载（懒加载），你不需要改 `panel.py`/`ui.py` 一行。
+
+插件自带 UI 的完整规范（静态资源白名单、CSP、SDK、分片上传下载、`/api/csrf`）
+见 [plugin-ui.md](plugin-ui.md)。三个参考实现：
+
+| 插件 | 页面 | 说明 |
+|---|---|---|
+| `plugins/file` | 文件管理 | 面包屑、多选、分片上传/下载、内置编辑器、打包解压、chmod |
+| `plugins/cron` | 计划任务 | crontab 真源 + 投影、启停、立即执行、日志弹窗 |
+| `plugins/monitor` | 系统监控 | /proc 解析、canvas 折线、TOP 进程与监听端口 |
 
 ---
 
@@ -376,6 +389,21 @@ POST /api/plugin/api
   面板核心零改动；
 - 未安装的插件接口一律 400（`probe` 判定），避免调用到半装状态。
 
+请求体上限：
+
+| 路由 | 上限 |
+|---|---|
+| 其余所有 POST | 64 KB（`MAX_BODY`） |
+| `POST /api/plugin/api` | **1 MB**（`PLUGIN_API_MAX`），给文件类操作留余量 |
+
+超限直接返回 **413**（`{"error": "请求体过大（<路由> 上限 NKB）"}`）并关闭连接，不读 body。
+
+超过 1MB 的传输必须分片——参考 `plugins/file/api.py` 的 `upload_begin/upload_chunk/upload_end`
+与 `download_chunk`（默认 256KB 一片上传、512KB 一片下载，base64 编码）。
+
+插件页要用这些接口，需要 CSRF 令牌：`GET /api/csrf → {"csrf": "..."}`，请求带 `X-CSRF` 头。
+`plugins/_shared/ui/ams.js` 已经把这套封装成 `Ams.api()`，插件页不用自己管。
+
 参考实现：`plugins/easytier/plugin.json` 的 `toml_parse` → `panel/relay.py --toml-parse`
 （stdin 收 `{"toml": "..."}`，stdout 回 `{"node": {...}, "unmapped": [...], "warnings": [...]}`）。
 
@@ -507,6 +535,7 @@ bash tools/smoke.sh          # 改过 panel.py 必须跑
 | 插件互相抢端口 | 用 `requires`/`conflicts` 表达，别在脚本里猜 |
 | 离线/自定义源装 cf-tunnel 失败 | 旧版直接 curl GitHub；现在先走 `ams bins stage --require cloudflared` |
 | `svc_start` 启动后没进程 | 无 systemd 时必须显式传启动命令：`svc_start <name> <log> <cmd...>` |
+| 测试时真实 `/etc/ams` 被建出来 | 面板起插件进程必须带 `_plugin_child_env()`（注入 `AMS_CONF_DIR` 等）；`_shared/lib.sh` 顶部会 `mkdir -p $CONF_DIR/plugins`，不传就写到默认路径。`tools/smoke.sh` 有哨兵：本机原本没有 `/etc/ams` 却出现了会告警并清理 |
 
 ---
 

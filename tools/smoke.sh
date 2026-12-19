@@ -11,10 +11,16 @@ PASS="smokepass123"
 SALT="$(date +%s | sha256sum | cut -c1-16)"
 HASH="sha256\$${SALT}\$$(printf '%s%s' "$SALT" "$PASS" | sha256sum | cut -d' ' -f1)"
 PID=""
+# 隔离哨兵：本机若原本没有 /etc/ams，跑完必须仍不存在（有遗留说明某处用了默认 confdir）
+ETC_AMS_PRE=0; [[ -d /etc/ams ]] && ETC_AMS_PRE=1
 
 cleanup() {
     [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true
     rm -rf "$TMP"
+    if [[ "$ETC_AMS_PRE" == "0" && -d /etc/ams ]]; then
+        echo "WARN 测试过程创建了 /etc/ams（默认 confdir 泄漏），已清理：$(find /etc/ams -mindepth 1 | tr '\n' ' ')"
+        rm -rf /etc/ams
+    fi
 }
 trap cleanup EXIT
 

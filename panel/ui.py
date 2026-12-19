@@ -90,6 +90,8 @@ nav a.on{color:var(--text);border-bottom-color:var(--blue)}
 main{padding:20px;max-width:1100px;margin:0 auto}
 section{display:none}
 section.on{display:block}
+section.plugui.on{display:block}
+section.plugui iframe{width:100%;height:calc(100vh - 170px);min-height:460px;border:0;display:block}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px}
 .card h3{margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:500}
@@ -577,6 +579,28 @@ function applyPluginTabs(){
     a.hidden=!show;
     if(!show&&a.classList.contains("on"))setTab("plugins");
   });
+  // 插件自带 UI：面板只挂一个同源 iframe，页面内容全部在插件目录里，核心零改动
+  document.querySelectorAll("nav a[data-dyn],main section[data-dyn]").forEach(n=>n.remove());
+  const nav=document.querySelector("nav"), main=document.querySelector("main");
+  if(!nav||!main)return;
+  PLUGINS.filter(p=>p.installed).forEach(p=>{
+    (p.panel_tabs||[]).filter(t=>t&&t.ui_url&&t.key).forEach(t=>{
+      const cur=document.querySelector(`nav a[data-tab="${t.key}"]`);
+      if(cur)return;
+      const a=document.createElement("a");
+      a.href="#"; a.dataset.tab=t.key; a.dataset.dyn="1"; a.textContent=t.label||t.id;
+      a.onclick=e=>{e.preventDefault();setTab(t.key);};
+      nav.appendChild(a);
+      const sec=document.createElement("section");
+      sec.id="tab-"+t.key; sec.dataset.dyn="1"; sec.className="plugui";
+      const fr=document.createElement("iframe");
+      fr.title=(p.name||p.id)+" · "+(t.label||t.id);
+      fr.dataset.src=t.ui_url+(t.ui_url.indexOf("?")>=0?"&":"?")+"plugin="+encodeURIComponent(p.id);
+      fr.setAttribute("allow","clipboard-write");
+      sec.appendChild(fr);
+      main.appendChild(sec);
+    });
+  });
 }
 function fillPluginLogs(){
   const sel=document.getElementById("pluginLogSel");
@@ -850,6 +874,11 @@ document.getElementById("upSource").onchange=()=>{UP.check=null;upRender();};
 function setTab(name){
   document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.tab===name));
   document.querySelectorAll("main section").forEach(s=>s.classList.toggle("on",s.id==="tab-"+name));
+  const host=document.getElementById("tab-"+name);
+  if(host&&host.dataset.dyn==="1"){
+    const fr=host.querySelector("iframe");
+    if(fr&&!fr.getAttribute("src"))fr.setAttribute("src",fr.dataset.src);
+  }
   if(name==="logs")loadLogs();
   if(name==="nodes")loadNodes();
   if(name==="settings")loadSettings();
