@@ -266,3 +266,18 @@ esac
 | 运维 | backup sync ddns |
 | 面板增强 | file cron monitor docker |
 | **1.16.0 新增** | **db php site store terminal** |
+
+---
+
+## 8. 已知例外：`docker/api.py` 没有迁到 SDK
+
+`plugins/docker/api.py`（1004 行）仍保留自己的 `env_get` / `Err` / 入口解析，没有换成 `Ams`。
+原因不是懒：
+
+- 它的核心是**Docker Engine HTTP 协议层**（unix socket / tcp / https、chunked 流、日志复用解包、
+  stats 双帧、df 缓存 5 分钟），这部分本来就不属于 SDK 的通用能力，搬过去也是原样搬。
+- 剩下的样板（读 env、读 stdin、发 JSON、错误出口）约 80 行，占全文件 8%；
+  换收益有限，却要重跑 93 条断言并重新验证流式读取的边界。
+- 它是 1.15.0 已上线并跑过真机的插件，稳定性优先于形式统一。
+
+新插件请照 `_template/` 用 SDK。老插件（`file` / `cron` / `monitor` / `docker`）在有实际改动需求时再顺手迁。
