@@ -21,6 +21,7 @@ plugins/
   file/plugin.json         文件管理（自带 UI）
   cron/plugin.json         计划任务（自带 UI）
   monitor/plugin.json      系统监控（自带 UI）
+  docker/plugin.json       Docker 管理（自带 UI，直连 Engine API）
   _shared/                 插件共用运行库与前端 SDK（下划线开头，不当作插件加载）
   _template/plugin.json    模板（下划线开头的目录被跳过）
 ```
@@ -284,7 +285,7 @@ plugins/
 
 面板不联网拉索引。市场就是 `$PREFIX/plugins/` 目录本身：
 
-- 仓库内置 24 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
+- 仓库内置 25 个插件，`install.sh` 会把整个 `plugins/` 目录拷到 `$PREFIX/plugins/`；
 - 未安装的插件自动列在「插件市场」区域，点「安装」走通用向导；
 - 自己写插件只要把目录放进去（`plugins/<id>/plugin.json` + 可选 `run.sh`），刷新页面即可出现；
 - 卸载只清服务/配置，不删插件目录，随时可重装。
@@ -302,15 +303,16 @@ chmod 0755 /opt/ams/plugins/my-plugin/*.sh
 # 面板「插件」页刷新即可看到
 ```
 
-### 8.1 三个带 UI 的内置功能插件
+### 8.1 四个带 UI 的内置功能插件
 
 | 插件 | 页签 | 后端 | 说明 |
 |---|---|---|---|
 | `file` | 文件 | `plugins/file/api.py` | 目录浏览/编辑/上传下载/打包解压/chmod/搜索；根目录由 `P_ROOT` 限定，默认 `/` |
 | `cron` | 计划任务 | `plugins/cron/api.py` | 真源 `/etc/ams/plugins/cron.json`，crontab 是投影；只替换 `# ams:<8位id>\|` 标记行 |
 | `monitor` | 监控 | `plugins/monitor/api.py` | 纯 `/proc` 解析，无 psutil；`tick.sh` 定时采样到 `/var/log/ams/monitor.jsonl` |
+| `docker` | Docker | `plugins/docker/api.py` | 直连 Engine API（unix/tcp/https），零依赖；18 个端点，默认只读 + 受控写；`P_HOST` 可指向远端 daemon |
 
-这三个插件的共同点：**没有常驻进程**，面板只在请求时起一次 python（RSS ≈ 10MB，毫秒级退出），
+这四个插件的共同点：**没有常驻进程**，面板只在请求时起一次 python（RSS ≈ 10MB，毫秒级退出），
 128M 机器也能跑。分片上传/下载把单次请求体压在 1MB 以内。
 
 与宝塔面板的功能对照、以及哪些「宝塔功能」在小内存上根本做不了，见

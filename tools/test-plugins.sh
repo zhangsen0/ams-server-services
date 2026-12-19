@@ -24,7 +24,7 @@ bad() { echo "FAIL $*"; fail=1; }
 
 mapfile -t IDS < <(cd "$SRC/plugins" && ls -d */ | sed 's:/$::' | grep -v '^_' | sort)
 mans_all=" ${IDS[*]} "
-WANT_PLUGINS=24   # 增删插件目录时同步改这里
+WANT_PLUGINS=25   # 增删插件目录时同步改这里
 [[ "${#IDS[@]}" -eq $WANT_PLUGINS ]] && echo "ok   插件数量 $WANT_PLUGINS" || bad "插件数量 ${#IDS[@]}（期望 $WANT_PLUGINS）"
 
 for pid in "${IDS[@]}"; do

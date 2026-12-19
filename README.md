@@ -9,11 +9,15 @@
 128M 小鸡建议只开 2 个协议（vlpt + hypt ≈ 93MB）
 ```
 
-**1.14.0 起支持「插件自带 UI」**：文件管理、计划任务、系统监控三个功能插件带完整前端页面，
-面板用同源 iframe 加载（`/plugin-ui/<id>/<path>`），`panel.py` 零改动。宝塔式功能覆盖情况见
-[宝塔功能对照](docs/baota-parity.md)。
+**1.14.0 起支持「插件自带 UI」**：文件管理、计划任务、系统监控、Docker 管理四个功能插件带完整前端页面，
+面板用同源 iframe 加载（`/plugin-ui/<id>/<path>`），`panel.py` 零改动。
 
-当前版本 **1.14.0**（以仓库根目录 `VERSION` 为准）。
+**1.15.0 起 Docker 管理也插件化**：`docker` 插件直连 Docker Engine HTTP API（unix socket / tcp / https），
+**不装 docker CLI、不装 dockerd**——所以既能管本机的 daemon，也能让 128M 的小面板去管隔壁大机器的 daemon
+（`P_HOST=tcp://10.0.0.5:2375`）。覆盖容器/镜像/网络/卷/存储五类资源、按 compose 项目批量启停、
+日志与实时 stats、可选的受控 `exec`。宝塔式功能覆盖情况见 [宝塔功能对照](docs/baota-parity.md)。
+
+当前版本 **1.15.0**（以仓库根目录 `VERSION` 为准）。
 
 ---
 
@@ -140,7 +144,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 
 插件 = `plugins/<id>/plugin.json`（声明式清单）+ 可选脚本/二进制。面板启动时扫描 `$PREFIX/plugins/*/plugin.json`，**只有装了的插件才出现在顶栏**，卸载后自动消失；面板内存占用与插件数量无关。
 
-内置 24 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
+内置 25 个插件（`plugins/_template` 是模板、`plugins/_shared` 是共用库，都不当作插件加载）：
 
 | 插件 | 说明 | 常驻 |
 |---|---|---|
@@ -168,6 +172,7 @@ ams deploy --protocols vlpt --source custom        # 指定源部署
 | `file` | **文件管理**（自带 UI）：浏览、在线编辑、分片上传下载、打包解压、chmod、递归搜索 | 无 |
 | `cron` | **计划任务**（自带 UI）：crontab 增删改查、启停、立即执行、输出日志 | 无 |
 | `monitor` | **系统监控**（自带 UI）：负载/CPU/内存/磁盘/网卡、TOP 进程、监听端口、历史折线 | 无 |
+| `docker` | **Docker 管理**（自带 UI）：直连 Engine API（不装 docker CLI / dockerd），容器/镜像/网络/卷/存储、按项目批量启停、日志与 stats、受控 exec、创建容器；可管远端 daemon | 无 |
 
 清单关键字段：
 
@@ -322,8 +327,13 @@ bash tools/test-plugin-ui.sh
 `cron`（表达式与名称校验、命令换行拒绝、停用后从 crontab 移除且保留用户行、立即执行与日志、导出）、
 `monitor`（快照字段、采样落盘、历史读取、usage 参数校验）。
 
-`tools/test-plugin-ui.sh` 覆盖：`panel_tabs[].ui_url` 生成、三个 UI 入口 200 + `X-Frame-Options: SAMEORIGIN`、
+`tools/test-plugin-ui.sh` 覆盖：`panel_tabs[].ui_url` 生成、四个 UI 入口 200 + `X-Frame-Options: SAMEORIGIN`、
 `_shared` 静态资源、未登录 401、`..` 穿越 404、非白名单扩展名 404、`GET /api/csrf`、300KB 请求体写入。
+
+`tools/test-docker-api.sh` 覆盖 `docker` 插件全部 18 个端点（对着 `tools/mock-docker.py` 的假 Engine API，
+绝不连真实 daemon）：镜像/容器/日志解复用/stats 双帧 CPU/内存兜底/df 缓存、删除需确认词、
+create 拒绝 privileged 与相对路径、exec 默认关闭、compose 只按 label 分组、连接异常有明确文案；
+`--live` 才额外对本机真实 socket 做只读冒烟。
 
 ---
 

@@ -232,6 +232,7 @@ plugins/<id>/
 | `plugins/file` | 文件管理 | 面包屑、多选、分片上传/下载、内置编辑器、打包解压、chmod |
 | `plugins/cron` | 计划任务 | crontab 真源 + 投影、启停、立即执行、日志弹窗 |
 | `plugins/monitor` | 系统监控 | /proc 解析、canvas 折线、TOP 进程与监听端口 |
+| `plugins/docker` | Docker 管理 | 子页签 + 弹窗 + 轮询；零依赖直连 Engine API，数据打码/确认词/exec 开关在服务端 |
 
 ---
 

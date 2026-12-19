@@ -20,6 +20,8 @@ chmod -R 0755 "$TMP/prefix/bin"
 printf "P_ROOT='/tmp'\n" > "$TMP/conf/plugins/file.env"
 printf "P_INSTALL_CRON='1'\n" > "$TMP/conf/plugins/cron.env"
 printf "P_INTERVAL='5'\n" > "$TMP/conf/plugins/monitor.env"
+# docker 插件故意指向不存在的 socket：验证后端能被面板调起来，且绝不碰真实 daemon
+printf "P_HOST='unix:///tmp/nosuch-docker-test.sock'\nP_ALLOW_EXEC='0'\n" > "$TMP/conf/plugins/docker.env"
 SALT="$(date +%s | sha256sum | cut -c1-16)"
 HASH="sha256\$${SALT}\$$(printf '%s%s' "$SALT" "$PASS" | sha256sum | cut -d' ' -f1)"
 cat > "$TMP/panel.env" <<EOF
@@ -49,7 +51,7 @@ OUT=$(curl -s -m 8 -b "$JAR" "$BASE/api/plugins" | python3 -c '
 import sys,json
 d=json.load(sys.stdin); got={p["id"]:p for p in d["items"]}
 bad=[]
-for pid in ("file","cron","monitor"):
+for pid in ("file","cron","monitor","docker"):
     p=got.get(pid)
     if not p: bad.append("%s missing"%pid); continue
     if not p.get("installed"): bad.append("%s not installed"%pid); continue
@@ -59,10 +61,10 @@ for pid in ("file","cron","monitor"):
     if t["ui_url"] != "/plugin-ui/%s/ui/index.html"%pid: bad.append("%s bad url %s"%(pid,t["ui_url"]))
     if t.get("key") != "u-%s-%s"%(pid,t["id"]): bad.append("%s bad key %s"%(pid,t.get("key")))
 print("OK" if not bad else "; ".join(bad))')
-ck "三个插件 panel_tabs 带 key/ui_url" "$OUT" "OK"
+ck "四个插件 panel_tabs 带 key/ui_url" "$OUT" "OK"
 
 # ---- 2. UI 入口 200 + SAMEORIGIN + CSP ----
-for p in file cron monitor; do
+for p in file cron monitor docker; do
   hd="$TMP/h-$p"; curl -s -m 8 -b "$JAR" -D "$hd" -o "$TMP/b-$p" "$BASE/plugin-ui/$p/ui/index.html"
   ck "$p UI 200" "$(head -1 "$hd" | awk '{print $2}')" "200"
   ck "$p X-Frame-Options" "$(grep -i '^x-frame-options:' "$hd" | tr -d '\r' | awk '{print $2}')" "SAMEORIGIN"
@@ -72,11 +74,19 @@ for p in file cron monitor; do
 done
 
 # ---- 3. 静态资源（含 _shared 下划线 id） ----
-for f in file/ui/app.js file/ui/style.css cron/ui/app.js monitor/ui/app.js _shared/ui/ams.js _shared/ui/ams.css; do
+for f in file/ui/app.js file/ui/style.css cron/ui/app.js monitor/ui/app.js \
+         docker/ui/app.js docker/ui/style.css _shared/ui/ams.js _shared/ui/ams.css; do
   read -r code ctype <<<"$(curl -s -m 8 -b "$JAR" -o /dev/null -w '%{http_code} %{content_type}' "$BASE/plugin-ui/$f")"
   ck "$f 200" "$code" "200"
   ckm "$f content-type" "$ctype" "$( [[ "$f" == *.css ]] && echo text/css || echo javascript )"
 done
+
+CSRF0=$(curl -s -m 5 -b "$JAR" "$BASE/api/csrf" | python3 -c 'import sys,json;print(json.load(sys.stdin)["csrf"])' 2>/dev/null)
+
+# ---- 3b. docker 后端可被调用（连不上假 socket 时返回结构化错误） ----
+OUT=$(curl -s -m 20 -b "$JAR" -H "X-CSRF: $CSRF0" -H 'Content-Type: application/json' \
+  -d '{"id":"docker","ep":"version","payload":{}}' "$BASE/api/plugin/api")
+ckm "docker version 走 python 后端" "$OUT" 'socket 不存在'
 
 # ---- 4. 安全边界 ----
 ck "未登录 401" "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE/plugin-ui/file/ui/index.html")" "401"

@@ -1,4 +1,4 @@
-# 插件自带 UI 规范（AMS 1.14.0+）
+# 插件自带 UI 规范（AMS 1.14.0+，1.15.0 增补 docker 参考实现）
 
 面板只做两件事：把插件的静态页按同源 iframe 塞进面板，把 `POST /api/plugin/api` 转发到插件的
 命令。**页面长什么样、怎么交互、有什么校验，全在插件目录里。**
@@ -177,8 +177,8 @@ bash tools/test-plugin-ui.sh
 
 `test-plugin-ui.sh` 会断言：
 
-- `/api/plugins` 里 file/cron/monitor 的 `panel_tabs[]` 都带 `ui_url`；
-- 三个 UI 入口 200 且 `X-Frame-Options: SAMEORIGIN`；
+- `/api/plugins` 里 file/cron/monitor/docker 的 `panel_tabs[]` 都带 `ui_url`；
+- 四个 UI 入口 200 且 `X-Frame-Options: SAMEORIGIN`；
 - `_shared` 静态资源 200；
 - 未登录访问 401、`..` 穿越 404、非白名单扩展名 404；
 - `GET /api/csrf` 可用、`POST /api/plugin/api` 300KB 请求体成功。

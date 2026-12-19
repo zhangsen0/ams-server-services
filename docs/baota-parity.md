@@ -1,7 +1,8 @@
-# 宝塔功能对照（AMS 1.14.0）
+# 宝塔功能对照（AMS 1.15.0）
 
 目标不是「复制宝塔」，而是：**在 128M–512M 的小机器上，用同样的操作习惯覆盖真正用得上的功能**。
-宝塔的重活（MySQL / PHP / Docker / 软件商店）不是没写，而是这台机器根本装不下——先看第 3 节的内存账。
+宝塔的重活（MySQL / PHP / 软件商店）不是没写，而是这台机器根本装不下——先看第 3 节的内存账。
+Docker 是个例外：1.15.0 起**管理能力**有了，但**跑容器的代价**没有变——插件只管已有的 daemon。
 
 图例：✅ 已覆盖　🟡 部分覆盖 / 换了个做法　⛔ 明确不做（内存或架构不允许）
 
@@ -36,7 +37,7 @@
 | nginx 站点管理 | ⛔ | — | 需要 nginx + 站点/反代/伪静态模板体系。见 §4 分期第 2 期 |
 | 数据库（MySQL/MariaDB） | ⛔ | — | 内存账不通过：见 §3 |
 | PHP / LNMP 一键部署 | ⛔ | — | 同上 |
-| Docker 管理 | ⛔ | — | 128M 上 dockerd 自身就要 80–120MB |
+| Docker 管理 | 🟡 | `docker` | **直连 Engine API，零依赖**（不装 docker CLI / dockerd）：容器/镜像/网络/卷/存储、按 compose 项目批量启停、日志与实时 stats、受控 `exec`、创建容器。**管的是已有的 daemon**：本机 128M 仍不建议装 dockerd（自身 80–120MB），但 `P_HOST=tcp://…` 可以拿小面板管大机器 |
 | 软件商店 | ⛔ | — | 与「零依赖、可离线发布」的设计目标冲突 |
 | FTP | ⛔ | — | 用 sftp（走已加固的 sshd） |
 | 进程守护（supervisor） | 🟡 | 内建 | `_shared/lib.sh` 的 `svc_*`：systemd 优先，无 systemd 退化 nohup + pidfile |
@@ -64,15 +65,16 @@
 | Xray（1–2 个节点） | 28 MB | ✅ |
 | Sing-box（1 个节点） | 45 MB | ✅（和 Xray 二选一更稳） |
 | EasyTier core | 26 MB | 🟡 与节点同机不推荐 |
-| `file` / `cron` / `monitor` 的 api 调用 | ≈10 MB，毫秒级退出 | ✅ 无常驻 |
+| `file` / `cron` / `monitor` / `docker` 的 api 调用 | ≈10 MB，毫秒级退出 | ✅ 无常驻 |
 | nginx（静态 + 反代） | 8–15 MB | ✅ 可行 |
 | supervisor | ~6 MB | ✅ 但已由 `svc_*` 覆盖 |
 | PHP-FPM（1 池） | 30–60 MB | ⛔ 与节点争内存 |
 | MariaDB / MySQL | 250 MB+ | ⛔ |
-| dockerd + containerd | 80–120 MB | ⛔ |
+| dockerd + containerd | 80–120 MB | ⛔（`docker` 插件不含它） |
 
 结论：**面板 + 文件 + 计划任务 + 监控 + 1–2 个节点**在 128M 上是可跑的；
 任何带数据库、PHP、容器的组合都不行。这也是上面矩阵里 ⛔ 那一组的唯一原因。
+`docker` 插件只是「遥控器」：它自己不占内存，但遥控的那头必须有 daemon 在跑。
 
 参考实测（Debian 12 精简容器，128M 档）：只装面板 20.7 MB；面板 + `vlpt` + `hypt` ≈93 MB。
 
@@ -85,6 +87,11 @@
 - `file`：文件管理全套
 - `cron`：计划任务
 - `monitor`：系统监控
+
+**第 1.5 期（已完成，1.15.0）**
+- `docker`：直连 Engine API 的容器管理（18 个端点），密码/密钥打码、删除要确认词、`exec` 默认关闭、
+  create 不给 privileged / host pid / cap；`df` 结果缓存 5 分钟（fuse-overlayfs 上首次要 70–90 秒）
+- 已在 `us-lax01` 真机与本机 Docker 29.10.1（API 1.57）上做过只读冒烟
 
 **第 2 期（下一个）**
 - `site`：nginx 单站点/反代/伪静态模板，带「内存 ≥256M」的安装前硬校验

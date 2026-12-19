@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Docker 管理</title>
+<link rel="stylesheet" href="/plugin-ui/_shared/ui/ams.css">
+<link rel="stylesheet" href="/plugin-ui/docker/ui/style.css">
+</head>
+<body class="dk">
+
+<div class="toolbar dk-bar">
+  <span class="dk-dot" id="dot"></span>
+  <span class="grow dk-status" id="status">连接中…</span>
+  <label class="row small" title="每 5 秒刷新一次列表"><input type="checkbox" id="auto" checked style="width:auto"> 自动刷新</label>
+  <button class="mini" id="refresh">刷新</button>
+</div>
+
+<nav class="dk-tabs" id="tabs">
+  <button data-sec="containers" class="on">容器</button>
+  <button data-sec="images">镜像</button>
+  <button data-sec="networks">网络</button>
+  <button data-sec="volumes">卷</button>
+  <button data-sec="storage">存储</button>
+  <button data-sec="create">创建</button>
+</nav>
+
+<section class="dk-sec on" id="sec-containers">
+  <div class="toolbar">
+    <input class="dk-input grow" id="q" placeholder="筛选：名称 / 镜像 / 项目 / 状态">
+    <label class="row small" title="按 compose 项目聚合，可批量启停"><input type="checkbox" id="group" checked style="width:auto"> 按项目分组</label>
+    <button class="mini primary" id="addBtn">+ 创建容器</button>
+  </div>
+  <div id="cList" class="dk-list"><div class="dk-empty">加载中…</div></div>
+</section>
+
+<section class="dk-sec" id="sec-images">
+  <div class="toolbar">
+    <input class="dk-input grow" id="pullImage" placeholder="拉取镜像，如 nginx:alpine 或 lscr.io/linuxserver/chromium:latest">
+    <button class="mini primary" id="pullBtn">拉取</button>
+    <button class="mini" id="pruneImg" title="只清 <none>:<none> 的悬空镜像">清理悬空</button>
+  </div>
+  <div id="iList" class="dk-list"><div class="dk-empty">加载中…</div></div>
+</section>
+
+<section class="dk-sec" id="sec-networks">
+  <div class="small muted dk-tip">删除网络前先确认没有容器在用；内置网络（bridge/host/none）不可删。</div>
+  <div id="nList" class="dk-list"><div class="dk-empty">加载中…</div></div>
+</section>
+
+<section class="dk-sec" id="sec-volumes">
+  <div class="small muted dk-tip">卷里是数据，删了不可恢复。需要把卷名填进确认框才会执行。</div>
+  <div id="vList" class="dk-list"><div class="dk-empty">加载中…</div></div>
+</section>
+
+<section class="dk-sec" id="sec-storage">
+  <div class="toolbar">
+    <span class="small muted" id="dfInfo">未统计</span>
+    <span class="grow"></span>
+    <button class="mini" id="dfFresh" title="守护进程要重新遍历所有层，fuse-overlayfs 上可能要 1-2 分钟">强制重算</button>
+  </div>
+  <div id="dfBox" class="dk-cards"></div>
+  <div class="small muted dk-tip">清理只删「未使用」的资源，正在跑的容器和它用的镜像/卷不会被碰。</div>
+  <div class="toolbar dk-prunes">
+    <button class="mini" data-prune="containers">已停止容器</button>
+    <button class="mini" data-prune="images">悬空镜像</button>
+    <button class="mini" data-prune="volumes">未使用卷</button>
+    <button class="mini" data-prune="networks">未使用网络</button>
+    <button class="mini" data-prune="builder">构建缓存</button>
+  </div>
+</section>
+
+<section class="dk-sec" id="sec-create">
+  <div class="dk-form">
+    <label class="dk-f"><span>镜像 *</span>
+      <input class="dk-input" id="cfImage" list="imgList" placeholder="alpine:3.19">
+      <datalist id="imgList"></datalist>
+    </label>
+    <label class="dk-f"><span>容器名</span><input class="dk-input" id="cfName" placeholder="留空由 docker 生成"></label>
+    <label class="dk-f"><span>重启策略</span>
+      <select class="dk-input" id="cfRestart">
+        <option value="no">no（不自动重启）</option>
+        <option value="unless-stopped">unless-stopped（推荐）</option>
+        <option value="always">always</option>
+        <option value="on-failure">on-failure</option>
+      </select>
+    </label>
+    <label class="dk-f"><span>网络</span><select class="dk-input" id="cfNet"><option value="">默认 bridge</option></select></label>
+
+    <div class="dk-f"><span>端口映射（宿主 → 容器）</span>
+      <div id="cfPorts" class="dk-rows"></div>
+      <button class="mini" type="button" data-add="port">+ 端口</button>
+    </div>
+    <div class="dk-f"><span>环境变量</span>
+      <div id="cfEnv" class="dk-rows"></div>
+      <button class="mini" type="button" data-add="env">+ 变量</button>
+    </div>
+    <div class="dk-f"><span>目录映射（宿主路径:容器路径[:ro]）</span>
+      <div id="cfBinds" class="dk-rows"></div>
+      <button class="mini" type="button" data-add="bind">+ 目录</button>
+    </div>
+    <div class="dk-f"><span>启动命令（每行一个参数，留空用镜像默认）</span>
+      <textarea class="dk-input" id="cfCmd" rows="3" placeholder="nginx&#10;-g&#10;daemon off;"></textarea>
+    </div>
+    <label class="row small"><input type="checkbox" id="cfStart" checked style="width:auto"> 创建后立刻启动</label>
+    <div class="toolbar">
+      <button class="mini primary" id="cfSubmit">创建</button>
+      <button class="mini" id="cfReset">重置</button>
+      <span class="small muted">不提供 privileged / host 网络 / 额外 capability，需要的话请走命令行。</span>
+    </div>
+  </div>
+</section>
+
+<div class="dk-modal" id="modal" hidden>
+  <div class="dk-card" id="mCard">
+    <header class="dk-mhead">
+      <b id="mTitle">详情</b>
+      <span class="grow"></span>
+      <button class="mini" id="mAction" hidden></button>
+      <button class="mini" id="mClose">关闭</button>
+    </header>
+    <div id="mBody" class="dk-mbody"></div>
+  </div>
+</div>
+
+<script src="/plugin-ui/_shared/ui/ams.js"></script>
+<script src="/plugin-ui/docker/ui/app.js"></script>
+</body>
+</html>

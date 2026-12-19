@@ -1,0 +1,87 @@
+/* Docker 管理插件局部样式：只补 ams.css 里没有的，配色全部走 CSS 变量，跟随面板主题。 */
+
+.dk{font-size:13px}
+
+/* 顶部状态条 */
+.dk-bar{margin-bottom:10px}
+.dk-status{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-dot{width:9px;height:9px;border-radius:99px;background:var(--muted);flex:0 0 auto;display:inline-block}
+.dk-dot.s-run{background:var(--green);box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 22%,transparent)}
+.dk-dot.s-off{background:var(--muted)}
+.dk-dot.s-pause{background:var(--amber)}
+.dk-dot.s-err{background:var(--red);box-shadow:0 0 0 3px color-mix(in srgb,var(--red) 22%,transparent)}
+.dk-item>.dk-dot{margin-top:6px}
+
+/* 子页签 */
+.dk-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.dk-tabs button{padding:6px 14px;font-size:12px;border-radius:8px}
+.dk-tabs button.on{background:var(--blue);border-color:var(--blue);color:#fff}
+
+/* 分区 */
+.dk-sec{display:none}
+.dk-sec.on{display:block}
+
+/* 列表 */
+.dk-list{display:flex;flex-direction:column;gap:8px}
+.dk-item{display:flex;gap:10px;align-items:flex-start;background:var(--card);
+  border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.dk-item:hover{border-color:color-mix(in srgb,var(--blue) 35%,var(--line))}
+.dk-main{flex:1;min-width:0}
+.dk-name{font-weight:600;display:flex;flex-wrap:wrap;gap:6px;align-items:center;word-break:break-all}
+.dk-sub{font-size:12px;color:var(--muted);margin-top:2px;word-break:break-all}
+.dk-ops{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:46%}
+.dk-ops button{font-size:11px;padding:4px 9px}
+.dk-tag{font-size:10px;padding:1px 6px;border-radius:6px;background:var(--btn);
+  border:1px solid var(--line);color:var(--muted);font-weight:400}
+.dk-badge{font-size:10px;padding:1px 6px;border-radius:6px;border:1px solid var(--line)}
+.dk-badge.h-healthy{color:var(--pill-ok-fg);border-color:var(--pill-ok-bd);background:var(--pill-ok-bg)}
+.dk-badge.h-unhealthy{color:var(--pill-bad-fg);border-color:var(--pill-bad-bd);background:var(--pill-bad-bg)}
+.dk-badge.h-starting{color:var(--amber)}
+.dk-group{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0 2px;
+  padding:6px 2px;border-bottom:1px dashed var(--line);font-size:12px}
+.dk-group button{font-size:11px;padding:3px 8px}
+.dk-empty{padding:26px;text-align:center;color:var(--muted);font-size:13px}
+.dk-tip{font-size:12px;color:var(--muted);margin:8px 0 10px}
+
+/* 存储卡片 */
+.dk-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
+.dk-stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;
+  display:flex;flex-direction:column;gap:4px}
+.dk-stat b{font-size:17px}
+.dk-prunes{flex-wrap:wrap}
+
+/* 表单 */
+.dk-form{display:flex;flex-direction:column;gap:12px;max-width:760px}
+.dk-f{display:flex;flex-direction:column;gap:6px}
+.dk-f>span{font-size:12px;color:var(--muted)}
+.dk-input{width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;
+  border:1px solid var(--line);background:var(--input);color:var(--text)}
+.dk-rows{display:flex;flex-direction:column;gap:6px}
+.dk-row{display:flex;gap:6px;align-items:center}
+.dk-row .dk-input{flex:1;min-width:0}
+.dk-row button{flex:0 0 auto}
+
+/* 弹窗 */
+.dk-modal{position:fixed;inset:0;background:rgba(8,12,24,.52);display:flex;align-items:center;
+  justify-content:center;padding:16px;z-index:99}
+.dk-modal[hidden]{display:none}
+.dk-card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+  width:min(860px,100%);max-height:88vh;display:flex;flex-direction:column}
+.dk-mhead{display:flex;gap:8px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.dk-mbody{padding:14px;overflow:auto;flex:1}
+.dk-log{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;
+  white-space:pre-wrap;word-break:break-all;max-height:52vh;overflow:auto;margin:0;
+  background:var(--pre);border:1px solid var(--line);border-radius:10px;padding:10px}
+.dk-kv{width:100%;font-size:12px}
+.dk-kv th{width:96px;white-space:nowrap;background:none;position:static}
+.dk-kv td{word-break:break-all}
+.dk-h{font-size:12px;color:var(--muted);margin:14px 0 6px;font-weight:600}
+.dk-live{background:var(--pre);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:12px}
+.dk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.dk-grid>div{display:flex;flex-direction:column;gap:2px}
+.dk-grid b{font-size:13px}
+
+@media (max-width:640px){
+  .dk-item{flex-direction:column}
+  .dk-ops{max-width:100%;justify-content:flex-start}
+}
