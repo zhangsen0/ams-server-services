@@ -301,34 +301,50 @@ bash tools/smoke.sh
 ## 八、常用命令
 
 ```bash
+ams                                # 不带参数：节点 + 服务 + 面板地址
+ams help [命令]                    # 分组帮助，如 ams help deploy
+ams status | st                    # 节点 + 服务 + 内存
+
 # 节点
-ams apply --protocols vlpt,hypt --port vlpt=29401 --port hypt=29400 --name hk
-ams apply --dry-run ...            # 只打印将执行的 argosbx 命令
+ams deploy --protocols vlpt,hypt --port vlpt=29401 --port hypt=29400 --name hk
+ams deploy --dry-run ...           # 只打印将执行的 argosbx 命令（等价 ams apply）
 ams nodes / ams sub                # 分享链接 / 订阅地址
-ams status                         # 节点 + 服务 + 内存
 
 # 服务
-ams start|stop|restart xr          # xr / sb / argo / panel / all
-ams logs xr 100
+ams start|stop|restart [panel|xr|sb|argo|et|all]
+ams logs xr 100                    # 默认 xr，80 行
+
+# 面板
+ams panel                          # 端口 / 地址 / 改法
+ams panel port 26220               # 改端口：自动重启 + 自检，失败自动回滚
+ams panel restart
+ams panel url
+
+# EasyTier 中继
+ams et                             # 状态
+ams et install --et-port 30168 --source custom
+ams et rm --yes
+
+# 卸载组件
+ams rm nodes --yes                 # 节点（Xray/Sing-box/Argo），保留面板
+ams rm argo --yes
+ams rm warp --yes
+ams rm et --yes
 
 # 内核源
 ams bins list
 ams bins stage --source custom --require xray,cloudflared
 
-# EasyTier
-ams easytier-install --et-port 30168 --source custom
-ams easytier-remove --yes
-
-# 插件卸载
-ams nodes-remove --yes
-ams argo-remove --yes
-ams warp-remove --yes
-
 # 整体
+ams upgrade | up                   # 升级面板 + 插件
 ams version
 ams uninstall                      # 删节点/EasyTier/单元/配置，保留 /opt/ams
 ams uninstall --purge              # 再删 /opt/ams
 ```
+
+> 1.12.0 起命令按用途分组（`deploy` / `panel` / `et` / `rm`），不带参数直接看状态。
+> 旧写法 `apply`、`panel-port`、`easytier-install`、`easytier-remove`、`nodes-remove`、
+> `argo-remove`、`warp-remove` 全部保留为兼容别名（面板与插件内部仍在使用），不会失效。
 
 ---
 
